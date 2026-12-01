@@ -1,0 +1,322 @@
+// Types shared by the server (agents) and the client (game view).
+
+export interface Person {
+  name: string;
+  role: string;
+}
+
+export interface DepartmentHead {
+  name: string;
+  title: string;
+  personality: string;
+}
+
+export interface MemoryEntry {
+  question: string;
+  answer: string;
+  at: string;
+}
+
+export interface Department {
+  id: string;
+  name: string;
+  emoji: string;
+  color: string;
+  mission: string;
+  head: DepartmentHead;
+  team: Person[];
+  responsibilities: string[];
+  createdAt: string;
+  memory: MemoryEntry[];
+  /** How this department's agents run. Missing = DEFAULT_HARNESS. */
+  harness?: Harness;
+  /** AI spend this month (spentMonth), in USD (from token usage). Rolls over to 0 each month. */
+  spentUsd?: number;
+  /** Sandbox purchases this month, in USD. */
+  purchasedUsd?: number;
+  /** "YYYY-MM" the spend counters belong to. */
+  spentMonth?: string;
+  /** Month in which the 80% budget alert already went out ("YYYY-MM"). */
+  alertedMonth?: string;
+  /** The People & HR department recruits every other department. It can't be dissolved. */
+  recruiter?: boolean;
+  /** Seniority the head was hired at (sets the default model). */
+  seniority?: Seniority;
+}
+
+export type Seniority = "junior" | "mid" | "senior" | "principal";
+
+/** One candidate on an HR shortlist. Seniority decides the model the department runs on. */
+export interface Candidate {
+  seniority: Seniority;
+  name: string;
+  title: string;
+  personality: string;
+  /** Why this candidate, in HR's words (1-2 sentences). */
+  pitch: string;
+  team: Person[];
+}
+
+/** A hiring request handled by HR: the role, and a shortlist for the CEO to pick from. */
+export interface Hire {
+  id: string;
+  /** What the CEO asked for: a description or a full job description. */
+  brief: string;
+  status: "open" | "hired" | "closed";
+  createdAt: string;
+  role: { name: string; emoji: string; mission: string; responsibilities: string[] };
+  /** HR's short summary of the requisition. */
+  summary: string;
+  candidates: Candidate[];
+  hiredDeptId?: string;
+}
+
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type ToolKind = "email" | "purchase" | "api";
+
+/** The agent harness a department runs on: model, limits, tools and guardrails. */
+export interface Harness {
+  model: string;
+  effort: Effort;
+  /** Max output tokens per deliverable. */
+  maxTokens: number;
+  /** Extra standing instructions added to the department's prompts. */
+  instructions: string;
+  tools: Record<ToolKind, boolean>;
+  /** Stop the department's AI work once its spend reaches this (USD). 0 = no cap. */
+  costCapUsd: number;
+  /** Largest single purchase the department may request (USD). */
+  purchaseLimitUsd: number;
+  /** API hosts the department may call without asking. Other hosts need CEO approval. */
+  apiAllowlist: string[];
+  /** $/million tokens, only used for custom model ids. */
+  priceIn?: number;
+  priceOut?: number;
+}
+
+export type ToolStatus = "needs_approval" | "approved" | "rejected" | "done" | "failed" | "blocked";
+
+/** A side effect a department wants to perform after producing its deliverable. Executed in a sandbox. */
+export interface ToolCall {
+  id: string;
+  kind: ToolKind;
+  title: string;
+  /** email: to, subject, body · purchase: vendor, item, amountUsd · api: method, url, purpose */
+  input: Record<string, string | number>;
+  status: ToolStatus;
+  /** Why it is blocked, or what happened. */
+  reason?: string;
+  result?: string;
+  at?: string;
+}
+
+/** review = deliverable is ready, but tool calls wait for the CEO's approval. */
+export type ActionStatus = "proposed" | "queued" | "working" | "review" | "done" | "dismissed" | "failed";
+
+/** A piece of work the CEO wants done. A department produces a deliverable for it. */
+export interface Action {
+  id: string;
+  title: string;
+  deptId: string;
+  /** What exactly to produce, and any constraints. */
+  brief: string;
+  /** Kind of work product, e.g. "Email draft", "Budget model", "One-page plan". */
+  deliverableType: string;
+  status: ActionStatus;
+  /** The question whose report proposed this action, if any. */
+  origin?: string;
+  createdAt: string;
+  doneAt?: string;
+  assignee?: string;
+  deliverable?: string;
+  signoff?: string;
+  /** CEO's revision notes for the next run. */
+  feedback?: string;
+  revisions: number;
+  /** Actions that must be done before this one starts; their output is passed in. */
+  dependsOn?: string[];
+  toolCalls?: ToolCall[];
+  /** Estimated AI cost of producing this action (USD). */
+  costUsd?: number;
+  /** Model that produced the deliverable. */
+  model?: string;
+  /** Why the action failed. */
+  error?: string;
+  /** Standing order that created this action, if any. */
+  scheduleId?: string;
+  /** The head's quality review against the brief (proof of done). */
+  qa?: QaResult;
+}
+
+/** One acceptance check the head ran on a deliverable. */
+export interface QaCheck {
+  criterion: string;
+  met: boolean;
+  note: string;
+}
+
+export interface QaResult {
+  pass: boolean;
+  checks: QaCheck[];
+  /** How many times the head sent it back to the team before accepting (0 = right first time). */
+  reworks: number;
+  /** Who reviewed. */
+  reviewer: string;
+}
+
+export type Cadence = "daily" | "weekdays" | "weekly" | "monthly";
+
+/** A standing order: a department produces this deliverable on a schedule, without being asked. */
+export interface Schedule {
+  id: string;
+  deptId: string;
+  title: string;
+  brief: string;
+  deliverableType: string;
+  cadence: Cadence;
+  /** Local time "HH:MM". */
+  time: string;
+  /** weekly: 0 = Sunday … 6 = Saturday. */
+  dayOfWeek?: number;
+  /** monthly: 1-28. */
+  dayOfMonth?: number;
+  enabled: boolean;
+  createdAt: string;
+  nextRunAt: string;
+  lastRunAt?: string;
+  lastActionId?: string;
+  lastStatus?: "done" | "review" | "failed" | "skipped";
+  runs: number;
+}
+
+/** Company-wide rules the CEO sets once instead of approving every single thing. */
+export interface Policy {
+  /** Company-wide monthly AI budget (USD). 0 = no company cap (department budgets still apply). */
+  monthlyBudgetUsd: number;
+  /** Alert the CEO when a budget passes this share (percent). */
+  alertAtPct: number;
+  /** Purchases at or under this amount run without asking (USD). 0 = always ask. */
+  autoApprovePurchaseUsd: number;
+  /** Emails to these domains are internal and go out without asking, e.g. ["mycompany.com"]. */
+  internalEmailDomains: string[];
+  /** Have the department head check every deliverable against the brief and send it back once if it falls short. */
+  qaReview: boolean;
+}
+
+export type InboxKind = "report" | "approval" | "alert" | "failure" | "hire";
+
+/** Something for the CEO: a scheduled report, an approval request, a budget alert… */
+export interface InboxItem {
+  id: string;
+  at: string;
+  kind: InboxKind;
+  title: string;
+  body?: string;
+  deptId?: string;
+  actionId?: string;
+  read: boolean;
+}
+
+/** Append-only record of who did what. */
+export interface AuditEntry {
+  id: string;
+  at: string;
+  /** "CEO", "Scheduler", "Policy", or a department name. */
+  actor: string;
+  kind: "hire" | "dissolve" | "harness" | "seniority" | "policy" | "schedule" | "approve" | "reject" | "auto_approve" | "blocked" | "budget" | "run" | "qa" | "company";
+  text: string;
+  deptId?: string;
+  actionId?: string;
+}
+
+export interface Company {
+  name: string;
+  description: string;
+  departments: Department[];
+  actions: Action[];
+  hires: Hire[];
+  stats: { missions: number; actionsDone: number; inputTokens: number; outputTokens: number };
+  schedules: Schedule[];
+  policy: Policy;
+  inbox: InboxItem[];
+  audit: AuditEntry[];
+  /** AI spend ledger: day "YYYY-MM-DD" → department id ("_relay" = the courier/chief of staff) → USD. */
+  spend: Record<string, Record<string, number>>;
+  /** Budget alerts already sent: key → "YYYY-MM". */
+  alerts?: Record<string, string>;
+}
+
+/** Live notifications pushed to every open client (GET /api/events). */
+export type LiveEvent =
+  | { type: "changed" }
+  | { type: "inbox"; item: InboxItem }
+  | { type: "bg"; running: boolean; title?: string; deptId?: string }
+  | { type: "work_start"; actionId: string; deptId: string; assignee: string; title: string }
+  | { type: "work_end"; actionId: string };
+
+export type Depth = "quick" | "thorough";
+
+export interface AskRequest {
+  question: string;
+  depth: Depth;
+}
+
+/** Run existing actions (several = in parallel, optionally one with revision notes), or file and run a direct order. */
+export interface RunRequest {
+  actionIds?: string[];
+  actionId?: string;
+  feedback?: string;
+  order?: string;
+}
+
+/** Who is speaking in a conversation bubble. */
+export type Speaker =
+  | { kind: "ceo" }
+  | { kind: "relay" }
+  | { kind: "head"; deptId: string }
+  | { kind: "staff"; deptId: string; name: string };
+
+export interface RouteStep {
+  deptId: string;
+  why: string;
+}
+
+/** Server-sent events streamed during a mission (one question). */
+export type MissionEvent =
+  | { type: "mission_start"; missionId: string; question: string }
+  | { type: "route"; reasoning: string; steps: RouteStep[] }
+  | { type: "walk"; to: string /* deptId or "ceo" */ }
+  | { type: "msg_start"; msgId: string; speaker: Speaker; to: Speaker; final?: boolean; deliverable?: { actionId: string; title: string; type: string } }
+  | { type: "msg_delta"; msgId: string; text: string }
+  | { type: "msg_end"; msgId: string }
+  | { type: "usage"; inputTokens: number; outputTokens: number }
+  /** An action was created or changed (proposed, started, finished…). */
+  | { type: "action"; action: Action }
+  /** A team member sits down to produce a deliverable / gets up again. */
+  | { type: "work_start"; actionId: string; deptId: string; assignee: string; title: string }
+  | { type: "work_end"; actionId: string }
+  /** HR finished a shortlist for the CEO. */
+  | { type: "hire"; hire: Hire }
+  | { type: "error"; message: string }
+  | { type: "mission_end" };
+
+export interface ServerInfo {
+  mode: "live" | "demo";
+  model: string;
+}
+
+/** White-label branding. Defaults live in /brand.json; edits made in the app go to data/brand.json. */
+export interface Brand {
+  productName: string;
+  tagline: string;
+  /** Image URL or data: URL. Empty = use logoMark. */
+  logoUrl: string;
+  /** Short text/emoji mark used when there is no logo image. */
+  logoMark: string;
+  primaryColor: string;
+  accentColor: string;
+  courierName: string;
+  courierTitle: string;
+  ceoTitle: string;
+  showPoweredBy: boolean;
+}

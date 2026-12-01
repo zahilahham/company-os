@@ -1,0 +1,110 @@
+# Company OS
+
+A game-like view of an AI company. You are the CEO. Each department you build is staffed by a Claude-powered head (with their own persona, team and memory). When you ask a question, **Relay**, your chief-of-staff bot, walks across the campus to the right department(s), and you watch the conversation happen live: speech bubbles on the floor, and the full transcript in the comms log. Relay then walks back and gives you a report.
+
+## Run
+
+```bash
+npm install
+cp .env.example .env      # add ANTHROPIC_API_KEY (without one the app runs in DEMO mode)
+npm run dev               # API on :8787, UI on http://localhost:5173
+```
+
+Production: `npm run build && npm start` (Express serves `dist/`).
+
+`npm run demo` always uses the scripted demo engine, even when an API key is set.
+
+## White label
+
+Branding covers the product name, tagline, logo image or text mark, primary and accent colors, the courier bot's name and title, and the CEO's title.
+
+- **Per deployment:** edit `brand.json` at the project root (one per customer).
+- **Per install, at runtime:** click 🎨 in the top bar. Changes preview live and are saved to `data/brand.json`, which overrides `brand.json`. "Restore defaults" removes those overrides.
+- The courier name is also passed to the agents' prompts, so department heads address the bot by its branded name.
+- "Powered by CompanyOS" is optional and only shows when the product has been renamed.
+
+## How a mission works
+
+1. **Route**: Relay (Claude, structured output) picks 1–3 departments and writes what it will ask each one. Address a department directly with `@Finance: ...`.
+2. **Visit**: for each department, Relay walks the corridor to its office. The department head answers in character, streamed. Heads see what earlier departments said, so they can build on it or push back.
+3. **Follow-up** (Thorough mode): Relay decides whether one pointed follow-up is worth asking.
+4. **Report**: Relay walks back to the CEO office and streams a decision-ready summary.
+
+## Actions: when the CEO wants something done
+
+Asking gets you advice. **Actions** get you work.
+
+- **Proposed actions:** after every report, Relay proposes 1-4 concrete work items (owner department, deliverable type, brief). They appear under the report and on the **Actions** tab. ✓ Approve or Dismiss each one, or use "Approve all".
+- **Direct orders:** switch the command bar to **⚡ Order** and give an instruction, e.g. `@Finance: build a 6-month budget for the Dubai launch`. Relay files it with the best-fit department and runs it right away. Each department's inspector also has a "Give order" button.
+- **Execution:** approved actions run one at a time. Relay walks the order to the department (📋), and the head acknowledges it and assigns a named team member. That person's desk lights up with a progress bar while the deliverable streams into the comms log. The head signs off, and Relay carries the document (📄) back to your office.
+- **Deliverables:** open any finished action to read the full document. You can copy it, download it as `.md`, or **Request changes**: your notes go back to the same department, which produces a revised version.
+- Departments remember work they delivered. The 📥 badge on an office sign shows queued work, and the HUD counts deliveries.
+
+Actions produce written work products: plans, drafts, budgets, specs, emails, checklists. Nothing is sent or executed outside the app.
+
+Each department remembers its last 12 missions, so it stays consistent over time. State lives in `data/company.json`.
+
+## Hiring: People & HR builds the company
+
+A new company starts with one department, **People & HR** (Grace Mensah, Chief People Officer). It recruits every other team and can't be dissolved.
+
+1. Click **🧑‍💼 Hire a team** (or a vacant lot, or "Hire a team" in HR's panel). Describe the team you need, or paste a full job description.
+2. Zippy takes it to HR; Tom (Talent Partner) opens a requisition and HR returns a **shortlist with one candidate per seniority level**.
+3. **Seniority = model.** Junior → Claude Haiku 5.5 (low effort, $2 cap), Mid-level → Sonnet 5.5 ($5), Senior → Opus 5.5 ($10), Principal → Fable 5.2 (high effort, $25). Each card shows the rough cost per order.
+4. Pick one: the department opens with that head, their team, and the matching agent harness (editable later). "Pass on all" closes the shortlist.
+
+## Parallel work
+
+Everything ready in the queue goes out together: Zippy hands each order to its department, the departments produce **at the same time** (one order per department, up to 4 at once), then Zippy collects sign-offs and reports once. Orders split on `;` or new lines are independent (parallel); `then` makes the next part wait for the previous one.
+
+## Dependent work and the queue
+
+- Actions can **depend on** other actions ("⛓ after …"). A dependent action stays queued until everything it depends on is delivered, then runs with their deliverables (and tool results) as input.
+- Orders with a sequence become a chain: `@Finance: build a launch budget with exchange rates, then email our customers the launch plan` files two linked actions; the second starts automatically when the first is done.
+- Add or remove links on any proposed/queued card with **＋ Run after…**; reorder the queue with ↑ ↓. Loops are refused. If a dependency fails or is dismissed, the dependent shows ⛔ Blocked until you retry, restore or unlink it.
+
+## Agent harness and tools (per department)
+
+Open a department → **⚙ Configure agent**:
+
+- **Model**: Opus 5.5 (default), Sonnet 5.5, Haiku 5.5, Fable 5.2, or any custom model ID (enter its $/M token prices so caps stay accurate).
+- **Effort**, **max output tokens** and **standing instructions** for that department's prompts.
+- **Tools**: 📧 Email and 🛒 Purchases always wait for your approval (Actions board → "Needs your OK"); purchases over the per-purchase limit are blocked. 🔌 HTTP API calls to allowlisted hosts run automatically; other hosts ask you first; only https.
+- **Monthly AI budget**: spend is metered per call at the department's model price and resets on the 1st. When the budget is reached the department stops starting new work; raise it, then Retry.
+- **Level** (in the inspector): promote or re-level the head. Junior/Mid/Senior/Principal = Haiku/Sonnet/Opus/Fable.
+
+## CEO office (👑 in the HUD)
+
+- **Inbox**: scheduled reports, approval requests, budget alerts and failed runs. "Waiting on you" lists approvals, proposals and open shortlists.
+- **Standing orders**: recurring work (daily, weekdays, weekly, monthly at a set time), e.g. Engineering's 08:00 incident & security report. Templates included. The server scheduler (every 20s, `schedulerTick` in `server/index.ts`) runs due orders headlessly when the courier is free; desks light up in open clients and the report lands in the inbox. ▶ runs one now with the courier visibly delivering it. A missed run (server was off) runs once on start-up, no backlog. Each order shows its projected $/month.
+- **Finance**: month-to-date spend vs company budget, run-rate forecast, standing-order cost, 30-day daily spend, and per-team spend/budget/deliverables/cost per deliverable. The courier's own routing/report usage is the `_relay` line.
+- **Policies**: company monthly AI budget (hard stop for all teams), alert threshold, auto-approve purchases up to $X, internal email domains that send without asking, and the quality-review switch.
+- **Audit log**: every hire, re-level, dissolve, budget/harness/policy change, approval, auto-approval, block, delivery and review. Export as CSV.
+
+**Proof of done:** with quality review on, the head derives 3-5 acceptance checks from the brief and checks the deliverable (`engine.review`). If it falls short, it goes back to the team once with concrete fixes, then is re-checked. The checks show at the top of the document viewer.
+
+Live updates: clients subscribe to `GET /api/events` (SSE) for `changed`, `inbox`, `bg` and desk `work_start`/`work_end` events.
+
+To test against throwaway data: run the API from another folder (`PORT=8799`, it uses `./data` of the cwd), then `WEB_PORT=5174 API_URL=http://localhost:8799 npx vite --bypass-lock`.
+
+**Sandbox:** all tool execution is simulated in `server/tools.ts`. Nothing is emailed, charged or fetched. To wire real providers, replace `sendEmail` / `buy` / `callApi` there; the approval gates in `gate()` stay in front of them. In demo mode token usage is simulated too.
+
+## Code map
+
+- `shared/harness.ts` — model catalog + prices, default harness, cost math. `shared/queue.ts` — dependency rules (ready / waiting / blocked, cycle check).
+- `shared/ops.ts` — policy defaults, month/day ledger math, forecasts, schedule timing (`nextRun`) and templates. `server/live.ts` — SSE broadcast, inbox, audit log, spend ledger + budget alerts.
+- `src/components/Office.tsx` — CEO office (inbox, standing orders, finance, policies, audit log) and the floor banner for background runs. `src/game/live.ts` — live-update subscription.
+- `server/tools.ts` — tool guardrails (`gate`) and sandbox execution.
+- `src/components/Hiring.tsx` — hire request modal and shortlist cards. `server/store.ts` seeds People & HR.
+- `src/components/Harness.tsx` — harness editor and the inspector summary.
+
+| Path | What |
+|---|---|
+| `server/index.ts` | Express API, mission + action orchestration (`/api/ask`, `/api/run`, `/api/actions`), SSE stream |
+| `server/claude.ts` | Claude agents (charter, router, heads, follow-up, report): `claude-opus-5-5`, server-side refusal fallback |
+| `server/demo.ts` | Scripted offline engine |
+| `src/game/director.ts` | Plays server events back as a scene (walk, typewriter speech, pacing) |
+| `src/game/layout.ts` | Campus geometry and corridor pathfinding |
+| `src/game/World.tsx`, `Bot.tsx` | Office rendering and pixel-art robots |
+| `src/components/Actions.tsx` | Action cards, Actions board, deliverable viewer / revisions |
+| `src/components/*` | HUD, comms log, inspector, modals, command bar |

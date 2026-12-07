@@ -53,6 +53,16 @@ A new company starts with one department, **People & HR** (Grace Mensah, Chief P
 3. **Seniority = model.** Junior → Claude Haiku 5.5 (low effort, $2 cap), Mid-level → Sonnet 5.5 ($5), Senior → Opus 5.5 ($10), Principal → Fable 5.2 (high effort, $25). Each card shows the rough cost per order.
 4. Pick one: the department opens with that head, their team, and the matching agent harness (editable later). "Pass on all" closes the shortlist.
 
+## People: backfill a missing person with an AI employee
+
+Full walkthrough and demo script: [docs/POC.md](docs/POC.md).
+
+- **Seats:** each team member is 🤖 AI or 👤 human (＋ Add person in the department panel). Humans appear in the org chart but never get AI work.
+- **Someone leaves:** open their card → 🚪 Mark as left. The desk shows VACANT and the inbox flags it.
+- **Backfill with AI:** an HR team member interviews you about the job: purpose, reporting line, recurring duties with timing, outputs, tools, stakeholders, quality bar, decides vs escalates, and handover. You can paste a JD or handover notes instead. HR then drafts a role profile you can edit, including the hire's seniority (= model).
+- **Onboard:** the AI hire takes the desk. Their duties become standing orders they own, and they write a first-week plan that their head reviews.
+- **Engaged:** orders can be addressed to them, and you can message them directly. Requests become their orders; out-of-authority asks are escalated to their manager. Their card shows the onboarding checklist, profile, work, first-time-right rate and cost. CEO office → 👥 People shows the org chart.
+
 ## Parallel work
 
 Everything ready in the queue goes out together: Zippy hands each order to its department, the departments produce **at the same time** (one order per department, up to 4 at once), then Zippy collects sign-offs and reports once. Orders split on `;` or new lines are independent (parallel); `then` makes the next part wait for the previous one.

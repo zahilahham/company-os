@@ -1,9 +1,10 @@
 // Demo engine: no API key needed. Scripted but context-aware, so the whole
 // game loop (founding, routing, walking, conversations) can be tried offline.
-import type { Action, Candidate, Company, Department, Effort, Person } from "../shared/types";
+import type { Action, Backfill, Candidate, ChatLine, Company, Department, Duty, Effort, InterviewTopic, Person, RoleProfile } from "../shared/types";
 import { harnessOf } from "../shared/harness";
+import { assignable, managerOf, memberHarness, memberOf, MUST_COVER, TOPICS } from "../shared/people";
 import { getBrand } from "./brand";
-import type { Charter, Engine, Finding, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
+import type { Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
 import type { ToolRequest } from "./tools";
 
 interface Archetype {
@@ -275,16 +276,28 @@ export class DemoEngine implements Engine {
 
   async kickoff(c: Company, d: Department, a: Action, onUsage?: OnUsage): Promise<Kickoff> {
     await sleep(500);
-    const who = d.team[a.revisions % Math.max(1, d.team.length)] ?? { name: d.head.name, role: d.head.title };
+    const pool = assignable(d);
+    const pinned = a.assignTo ? pool.find((t) => t.name === a.assignTo) : undefined;
+    const who = pinned ?? pool[a.revisions % Math.max(1, pool.length)] ?? { name: d.head.name, role: d.head.title };
     const rev = a.feedback && a.deliverable ? " Revision notes received — we'll fix it." : "";
-    const reply = `On it.${rev} ${who.name.split(" ")[0]}, this one's yours — ${a.deliverableType.toLowerCase()} for "${a.title}". Keep it tight and practical.`;
+    const reply = who.name === d.head.name
+      ? `On it.${rev} Nobody on my team is free for AI work, so I'll do this one myself.`
+      : pinned?.profile
+        ? `On it.${rev} This is ${who.name.split(" ")[0]}'s area per their role profile. ${who.name.split(" ")[0]}, over to you: "${a.title}".`
+        : `On it.${rev} ${who.name.split(" ")[0]}, this one's yours — ${a.deliverableType.toLowerCase()} for "${a.title}". Keep it tight and practical.`;
     simUsage(d, reply, onUsage, 800);
     return { reply, assignee: who.name };
   }
 
   async produce(c: Company, d: Department, a: Action, assignee: string, upstream: Upstream[], onDelta: OnDelta, onUsage: OnUsage) {
     await sleep(400);
-    const h = harnessOf(d);
+    const member = memberOf(d, assignee);
+    const h = memberHarness(d, member);
+    if (member?.profile && /first-week plan/i.test(a.deliverableType)) {
+      const text = firstWeekPlan(c, d, member, h.model, a.feedback && a.deliverable ? `\n\n> Revised per notes: "${a.feedback}"` : "");
+      simUsage(d, text, onUsage, 2000);
+      return typeOut(text, onDelta);
+    }
     const built = upstream.length
       ? `\n\n## Built on\n${upstream
           .map((u) => `- **${u.title}** (${u.deptName}, ${u.deliverableType.toLowerCase()})${u.toolResults.length ? `: ${u.toolResults.map((r) => r.split("\n")[0]).join("; ")}` : ""}`)
@@ -349,7 +362,10 @@ Run a two-week pilot before committing fully. It keeps risk low for ${co} and gi
 
   async signoff(c: Company, d: Department, a: Action, assignee: string, deliverable: string, onDelta: OnDelta, onUsage: OnUsage) {
     await sleep(300);
-    const text = `Reviewed and approved. ${assignee.split(" ")[0]} did a solid job — the CEO just needs to confirm the pilot budget.`;
+    const first = assignee.split(" ")[0];
+    const text = /first-week plan/i.test(a.deliverableType)
+      ? `Reviewed ${first}'s first-week plan: they've understood the role, the duties and where to escalate. I'll check in at 30 days.`
+      : `Reviewed and approved. ${first} did a solid job — the CEO just needs to confirm the pilot budget.`;
     simUsage(d, text, onUsage, 600 + Math.ceil(deliverable.length / 4));
     return typeOut(text, onDelta);
   }
@@ -378,6 +394,27 @@ Run a two-week pilot before committing fully. It keeps risk low for ${co} and gi
       out.push({ kind: "api", title: /frankfurter/.test(url) ? "Look up today's USD exchange rates" : `Fetch data for "${shortTopic(a.title, 40)}"`, input: { method: "GET", url, purpose: a.title } });
     }
     simUsage(d, JSON.stringify(out), onUsage, 700);
+    return out;
+  }
+
+  async interview(c: Company, hr: Department, d: Department, b: Backfill, onUsage: OnUsage): Promise<InterviewTurn> {
+    await sleep(700);
+    const t = demoInterview(c, hr, d, b);
+    simUsage(hr, t.say, onUsage, 1200 + b.transcript.reduce((n, l) => n + Math.ceil(l.text.length / 4), 0));
+    return t;
+  }
+
+  async draftProfile(c: Company, hr: Department, d: Department, b: Backfill, onUsage: OnUsage): Promise<DraftedProfile> {
+    await sleep(1600);
+    const out = demoProfile(c, hr, d, b);
+    simUsage(hr, JSON.stringify(out), onUsage, 2000);
+    return out;
+  }
+
+  async chat(c: Company, d: Department, p: Person, history: ChatLine[], message: string, onUsage: OnUsage): Promise<ChatReply> {
+    await sleep(600);
+    const out = demoChat(d, p, message);
+    simUsage(d, out.reply, onUsage, 1000);
     return out;
   }
 }
@@ -475,4 +512,239 @@ function deliverableFor(deptName: string): [string, string] {
   ];
   const hit = map.find(([re]) => re.test(deptName));
   return hit ? [hit[1], hit[2]] : ["Action plan", "Draft"];
+}
+
+// ---------------- people: backfill interview, role profile, direct messages ----------------
+
+const TOPIC_HINTS: Record<InterviewTopic, RegExp> = {
+  role: /\b(responsible|role|job is|in charge|owns?|handles?|looks after|purpose)\b/i,
+  reporting: /\b(reports? to|manager|boss|line manager|reporting)\b/i,
+  duties: /\b(every (day|morning|week|month|monday|tuesday|wednesday|thursday|friday)|daily|weekly|monthly|each (day|week|month)|\d{1,2}(:\d{2})?\s?(am|pm))\b/i,
+  deliverables: /\b(sends?|produces?|prepares?|report(s)? (to|for)|deliver|shares? with)\b/i,
+  tools: /\b(excel|sheets?|zoho|sap|odoo|hubspot|salesforce|slack|teams|whatsapp|gmail|outlook|jira|notion|system|software|portal|erp|crm|hris)\b/i,
+  stakeholders: /\b(works? with|team|finance|managers|employees|vendors?|clients?|customers?|ops|operations)\b/i,
+  kpis: /\b(kpi|target|within|deadline|sla|accuracy|on time|zero|error|%|percent)\b/i,
+  authority: /\b(approve|approval|decide|escalate|sign[- ]?off|can't|cannot|must ask|without asking|up to|above|over \$?\d)/i,
+  handover: /\b(pending|in progress|open|left|half[- ]done|handover|watch out|gotcha|careful|still|backlog)\b/i,
+};
+
+const QUESTIONS: Record<InterviewTopic, (b: Backfill, d: Department) => string> = {
+  role: (b, d) => `In your own words, what is the ${b.role} seat in ${d.name} for? What does a normal week look like for ${b.seat ? b.seat.split(" ")[0] : "them"}?`,
+  reporting: (b) => `Who does the ${b.role} report to day to day, and does anyone report to them?`,
+  duties: () => `Walk me through the recurring work: what happens every day, every week and every month, and at what time?`,
+  deliverables: () => `What do they actually produce, and who receives each piece (you, the head, other teams, employees)?`,
+  tools: () => `Which tools, systems and files do they work in?`,
+  stakeholders: () => `Who do they work with most, inside and outside the company?`,
+  kpis: () => `How do you know they're doing a good job? Any targets, deadlines or quality bars?`,
+  authority: () => `What can they decide on their own, and what must always come to their manager or you?`,
+  handover: (b) => `Last one: what's in flight or half-done right now, and what gotchas should the replacement know${b.seat ? ` that ${b.seat.split(" ")[0]} knew` : ""}?`,
+};
+
+function snippet(text: string, words = 8) {
+  const w = text.replace(/\s+/g, " ").trim().split(" ");
+  return w.slice(0, words).join(" ") + (w.length > words ? "…" : "");
+}
+
+/** Which topics a free-text answer touches. */
+function topicsIn(text: string): InterviewTopic[] {
+  return (Object.keys(TOPIC_HINTS) as InterviewTopic[]).filter((t) => TOPIC_HINTS[t].test(text));
+}
+
+const DAYS_RE: [RegExp, number][] = [[/sunday/i, 0], [/monday/i, 1], [/tuesday/i, 2], [/wednesday/i, 3], [/thursday/i, 4], [/friday/i, 5], [/saturday/i, 6]];
+
+function timeOf(s: string): string | undefined {
+  const m = s.match(/\b(\d{1,2})(?::(\d{2}))?\s?(am|pm)\b/i) ?? s.match(/\b(\d{1,2}):(\d{2})\b/);
+  if (!m) return undefined;
+  let h = Number(m[1]);
+  const min = m[2] ? Number(m[2]) : 0;
+  if (m[3]?.toLowerCase() === "pm" && h < 12) h += 12;
+  if (m[3]?.toLowerCase() === "am" && h === 12) h = 0;
+  return h <= 23 && min <= 59 ? `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}` : undefined;
+}
+
+/** "She checks new leave requests" → "Checks new leave requests". */
+function depronoun(s: string): string {
+  const t = s.replace(/^(she|he|they)\s+(?=(runs|handles|owns|checks|sends|prepares|updates|manages|looks|answers|does|is|can|must|reports|works|uses|keeps|makes|books|tracks|reviews|writes|takes|approves)\b)/i, "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** A short duty name from a sentence like "Every Thursday at 2pm she sends the weekly headcount report to Grace". */
+function dutyTitle(seg: string): string {
+  const STOP = new Set(["the", "a", "an", "to", "and", "at", "of", "for", "on", "in", "with", "by", "she", "he", "they"]);
+  const core = seg
+    .replace(/\b(on the \d{1,2}(st|nd|rd|th)?( of)?|(every|each) (single )?(day|morning|evening|weekday|working day|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?|daily|weekly|monthly|at \d{1,2}(:\d{2})?\s?(am|pm)?|by \d{1,2}(:\d{2})?\s?(am|pm)?)\b,?/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = depronoun(core.replace(/^(she|he|they)\s+/i, "")).split(" ");
+  let out = words.slice(0, 10);
+  while (out.length > 2 && STOP.has(out[out.length - 1].toLowerCase())) out = out.slice(0, -1);
+  const t = out.join(" ").replace(/[,:;]$/, "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function splitItems(text: string): string[] {
+  return text
+    .split(/\n+|(?<=[.;])\s+|\s*•\s*|^\s*[-*]\s+/m)
+    .map((s) => s.replace(/^[-*\d.)\s]+/, "").replace(/[.;]+$/, "").trim())
+    .filter((s) => s.split(" ").length >= 2)
+    .map(depronoun);
+}
+
+function dutiesFrom(text: string): Duty[] {
+  const out: Duty[] = [];
+  for (const seg of splitItems(text)) {
+    const day = DAYS_RE.find(([re]) => re.test(seg));
+    const cadence: Duty["cadence"] | undefined = /month/i.test(seg) ? "monthly" : /weekday|working day|business day/i.test(seg) ? "weekdays" : day || /week/i.test(seg) ? "weekly" : /day|daily|morning|evening|night/i.test(seg) ? "daily" : undefined;
+    if (!cadence) continue;
+    const dom = Number(seg.match(/\b(\d{1,2})(st|nd|rd|th)\b/i)?.[1] ?? 1);
+    const title = dutyTitle(seg);
+    out.push({
+      title: title.charAt(0).toUpperCase() + title.slice(1),
+      cadence,
+      time: timeOf(seg) ?? (cadence === "daily" || cadence === "weekdays" ? "09:00" : "10:00"),
+      dayOfWeek: day?.[1] ?? 1,
+      dayOfMonth: Math.min(28, Math.max(1, dom)),
+      deliverableType: /report|summary|digest|update|status/i.test(seg) ? "Report" : /list|tracker|log/i.test(seg) ? "Tracker update" : /email|message|reminder/i.test(seg) ? "Email draft" : "Report",
+      brief: `As the previous person did it: ${seg}. Same recipients and format.`,
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export function demoInterview(c: Company, hr: Department, d: Department, b: Backfill): InterviewTurn & { topic?: InterviewTopic } {
+  const covered = new Set(b.covered);
+  const lastQ = [...b.transcript].reverse().find((l) => l.from === "hr");
+  const last = b.transcript[b.transcript.length - 1];
+  let react = "";
+  if (last?.from === "ceo") {
+    const text = last.text.trim();
+    const skip = /^(skip|n\/?a|none|no idea|not sure|pass)\b/i.test(text);
+    if (lastQ?.topic) covered.add(lastQ.topic);
+    if (!skip) for (const t of topicsIn(text)) covered.add(t);
+    const wrap = /\b(that'?s (all|it|everything)|wrap( it)? up|enough|draft (it|the profile)|let'?s go)\b/i.test(text);
+    if (wrap && MUST_COVER.every((t) => covered.has(t))) {
+      return { say: `Perfect, I have what I need. I'll write up the role profile now so you can check it before we bring someone in.`, covered: [...covered], ready: true };
+    }
+    const acks = ["Got it.", "Very clear, thanks.", "That helps.", "Noted.", "Great, that's useful.", "Understood."];
+    react = skip ? "No problem, I'll use a sensible default there. " : text.length > 300 ? `Thanks, that's a lot of useful detail. I've pulled out what I can. ` : `${acks[b.transcript.length % acks.length]} `;
+  }
+  const next = TOPICS.find((t) => !covered.has(t.id));
+  if (!next) {
+    return { say: `${react}That covers everything I need. I'll draft the role profile now: duties, reporting line, what they decide and what they escalate.`, covered: [...covered], ready: true };
+  }
+  const opening = b.transcript.length
+    ? ""
+    : `Hi! I'm ${b.interviewer.split(" ")[0]} from People & HR. ${b.seat ? `Sorry to hear ${b.seat.split(" ")[0]} left.` : ""} I'll ask a few quick questions so the AI hire can do the job exactly the way it's done today. You can also paste a job description or handover notes. `;
+  return { say: `${opening}${react}${QUESTIONS[next.id](b, d)}`, covered: [...covered], ready: false, topic: next.id };
+}
+
+export function demoProfile(c: Company, hr: Department, d: Department, b: Backfill): DraftedProfile {
+  const answers: Record<InterviewTopic, string[]> = { role: [], reporting: [], duties: [], deliverables: [], tools: [], stakeholders: [], kpis: [], authority: [], handover: [] };
+  const all: string[] = [];
+  b.transcript.forEach((l, i) => {
+    if (l.from !== "ceo") return;
+    const q = [...b.transcript.slice(0, i)].reverse().find((x) => x.from === "hr");
+    all.push(l.text);
+    if (q?.topic) answers[q.topic].push(l.text);
+    // Long answers (pasted notes) feed every topic they touch; short ones also feed the high-precision topics.
+    const strong: InterviewTopic[] = ["duties", "authority", "tools", "reporting"];
+    for (const t of topicsIn(l.text)) if ((l.text.length > 300 || strong.includes(t)) && !answers[t].includes(l.text)) answers[t].push(l.text);
+  });
+  const txt = (t: InterviewTopic) => answers[t].join("\n");
+  const people = c.departments.flatMap((x) => [x.head.name, ...x.team.filter((p) => p.status !== "vacant").map((p) => p.name)]);
+  const rep = txt("reporting");
+  const reportsTo = people.find((n) => rep.toLowerCase().includes(n.toLowerCase()) || rep.toLowerCase().includes(n.split(" ")[0].toLowerCase()))
+    ?? (/\b(ceo|me|myself)\b/i.test(rep) ? "CEO" : d.head.name);
+  const auth = splitItems(txt("authority"));
+  // "Can approve annual leave" is a decision they own; "salary changes must go to Grace" is an escalation.
+  const escalates = auth.filter((s) => !/^(can|may|is allowed to|decides?)\b/i.test(s) && /\b(escalat\w*|must|needs? to|has to|have to|for approval|never|not allowed|can't|cannot|goes? to|come to|above|over \$?\d)/i.test(s));
+  const decides = auth.filter((s) => !escalates.includes(s));
+  const from = (t: InterviewTopic, fallback: string[]) => {
+    const xs = splitItems(txt(t)).slice(0, 6);
+    return xs.length ? xs : fallback;
+  };
+  const roleItems = splitItems(txt("role"));
+  const next = namePool(c, b.id + b.role);
+  const duties = dutiesFrom(txt("duties") || all.join("\n"));
+  return {
+    name: next(),
+    profile: {
+      title: b.role,
+      summary: roleItems.slice(0, 2).join(". ") || `Keeps ${d.name}'s ${b.role.toLowerCase()} work running.`,
+      reportsTo,
+      responsibilities: [...roleItems.slice(0, 4), ...duties.map((x) => x.title)].slice(0, 7).concat(roleItems.length + duties.length ? [] : d.responsibilities.slice(0, 4)),
+      duties,
+      deliverables: from("deliverables", duties.map((x) => `${x.deliverableType}: ${x.title}`)),
+      tools: from("tools", ["Company email", "Shared drive"]),
+      stakeholders: from("stakeholders", [d.head.name, `The ${d.name} team`]),
+      kpis: from("kpis", ["Everything on time", "No errors reported back"]),
+      decides: decides.length ? decides : ["Routine requests within existing policy"],
+      escalates: escalates.length ? escalates : ["Anything involving money, contracts or exceptions to policy"],
+      handover: from("handover", []),
+    },
+  };
+}
+
+function firstWeekPlan(c: Company, d: Department, p: Person, model: string, rev = ""): string {
+  const pr = p.profile!;
+  const mgr = managerOf(d, p);
+  return `**First-week plan** · ${p.name}, ${pr.title} · ${d.name} · reporting to ${mgr} · _${model} (simulated)_${rev}
+
+## How I understand my role
+${pr.summary || `I keep ${d.name}'s ${pr.title.toLowerCase()} work running.`}${p.replaced ? ` I'm taking over from ${p.replaced}.` : ""}
+
+## What I own
+${pr.responsibilities.map((r) => `- ${r}`).join("\n") || "- (to confirm with my manager)"}
+
+## My recurring work
+| Duty | When | Output | For |
+|---|---|---|---|
+${pr.duties.map((x) => `| ${x.title} | ${x.cadence} at ${x.time} | ${x.deliverableType} | ${mgr} |`).join("\n") || "| (none set yet) | — | — | — |"}
+
+## Week 1
+| Day | What | Owner | Done when |
+|---|---|---|---|
+| 1 | Confirm this profile with ${mgr}; get access to ${pr.tools.slice(0, 3).join(", ") || "the team's tools"} | ${p.name.split(" ")[0]} | ${mgr.split(" ")[0]} confirms |
+| 2 | Status on every handover item below | ${p.name.split(" ")[0]} | Status sent to ${mgr.split(" ")[0]} |
+| 3-5 | Run each recurring duty on schedule; deliver my first real task | ${p.name.split(" ")[0]} | Nothing late, no rework |
+
+## Handover I'm picking up
+${pr.handover.map((h) => `- ${h}`).join("\n") || "- Nothing flagged in the interview."}
+
+## What I decide vs escalate
+- **I decide:** ${pr.decides.join("; ")}
+- **I bring to ${mgr}:** ${pr.escalates.join("; ")}
+
+## How you'll know I'm doing well
+${pr.kpis.map((k) => `- ${k}`).join("\n")}
+
+## Assumptions
+- Demo mode: this plan is generated from the interview without an AI model. Add an ANTHROPIC_API_KEY for real reasoning.`;
+}
+
+function demoChat(d: Department, p: Person, message: string): ChatReply {
+  const first = p.name.split(" ")[0];
+  const mgr = managerOf(d, p);
+  const pr = p.profile;
+  const m = message.toLowerCase();
+  // Escalate decisions (approve, sign, terminate, pay…), not mere mentions of a topic.
+  const decision = /\b(approve|authori[sz]e|sign( off)?|terminate|fire|dismiss|waive|refund|grant|give (him|her|them) a (raise|bonus)|(salary|pay) (raise|increase|change)|raise (his|her|their) (salary|pay)|exception|override)\b/i;
+  if (decision.test(m)) {
+    return {
+      reply: `That one isn't mine to decide alone: per my role profile it goes to ${mgr}. I've flagged it with the context you gave me, and I'll prepare whatever ${mgr.split(" ")[0]} needs to decide quickly.`,
+      escalate: `The CEO asked ${first} (${p.role}): "${snippet(message, 20)}". Needs ${mgr}'s decision.`,
+    };
+  }
+  if (/\b(prepare|draft|write|create|build|make|put together|send me|compile|update|can you|could you|please)\b/i.test(m)) {
+    const title = snippet(message.replace(/^(can|could) you\s+|^please\s+/i, "").replace(/\?$/, ""), 8).replace(/…$/, "");
+    return {
+      reply: `On it. I'll have it ready on the Actions board; ${mgr.split(" ")[0]} reviews it before it reaches you.${pr?.tools.length ? ` I'll use ${pr.tools[0]} as the source.` : ""}`,
+      task: { title: title.charAt(0).toUpperCase() + title.slice(1), brief: `The CEO asked directly: "${message}". Do it the way the role profile says.`, deliverableType: /report|summary|status/i.test(m) ? "Report" : /email|message/i.test(m) ? "Email draft" : /list|tracker/i.test(m) ? "Tracker" : "Document" },
+    };
+  }
+  if (/what do you do|your role|your job|who are you/i.test(m)) {
+    return { reply: `I'm ${p.name}, ${p.role} in ${d.name}, reporting to ${mgr}. ${pr?.summary ?? ""} ${pr?.duties.length ? `Recurring: ${pr.duties.map((x) => `${x.title.toLowerCase()} (${x.cadence})`).join(", ")}.` : ""}`.trim() };
+  }
+  return { reply: `Thanks! Noted. ${pr?.handover.length ? `Quick update: I'm still working through the handover, starting with "${snippet(pr.handover[0], 8)}".` : "Anything you want me to pick up, just ask."} (Demo mode: replies are scripted.)` };
 }

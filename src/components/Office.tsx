@@ -8,9 +8,11 @@ import {
 import { api } from "../game/api";
 import { runAction, scheduleNext } from "../game/director";
 import { getState, setState, toast, upsertAction, useStore, type OfficeTab } from "../game/store";
+import { PeopleTab } from "./People";
 
 const TABS: { id: OfficeTab; label: string }[] = [
   { id: "inbox", label: "📥 Inbox" },
+  { id: "people", label: "👥 People" },
   { id: "schedules", label: "🗓️ Standing orders" },
   { id: "finance", label: "💰 Finance" },
   { id: "policy", label: "📜 Policies" },
@@ -73,6 +75,7 @@ export function Office() {
         </div>
         <div className="office-body">
           {tab === "inbox" && <InboxTab c={company} />}
+          {tab === "people" && <PeopleTab c={company} />}
           {tab === "schedules" && <SchedulesTab c={company} />}
           {tab === "finance" && <FinanceTab c={company} />}
           {tab === "policy" && <PolicyTab c={company} />}
@@ -85,7 +88,7 @@ export function Office() {
 
 // ---------------- inbox ----------------
 
-const KIND_LABEL: Record<InboxItem["kind"], string> = { report: "Report", approval: "Approval", alert: "Budget", failure: "Problem", hire: "Hiring" };
+const KIND_LABEL: Record<InboxItem["kind"], string> = { report: "Report", approval: "Approval", alert: "Budget", failure: "Problem", hire: "Hiring", escalation: "Escalation" };
 
 function InboxTab({ c }: { c: Company }) {
   const [filter, setFilter] = useState<"unread" | "all">("unread");
@@ -102,6 +105,8 @@ function InboxTab({ c }: { c: Company }) {
     const a = i.actionId ? c.actions.find((x) => x.id === i.actionId) : undefined;
     if (i.kind === "approval") return setState({ modal: null, tab: "actions" });
     if (a?.deliverable) return setState({ modal: "deliverable", viewing: a.id });
+    if (i.kind === "alert" && /^🪑/.test(i.title)) return setState({ officeTab: "people" });
+    if (i.kind === "escalation") return setState({ officeTab: "people" });
     if (i.kind === "alert") return setState({ officeTab: "finance" });
     if (i.actionId && !a) toast("That item was cleared from the board.");
   };
@@ -516,7 +521,7 @@ function PolicyTab({ c }: { c: Company }) {
 
 const AUDIT_GROUPS: { id: string; label: string; kinds: AuditEntry["kind"][] }[] = [
   { id: "all", label: "All", kinds: [] },
-  { id: "people", label: "People", kinds: ["hire", "dissolve", "seniority"] },
+  { id: "people", label: "People", kinds: ["hire", "dissolve", "seniority", "people"] },
   { id: "money", label: "Money", kinds: ["budget", "policy", "harness"] },
   { id: "approvals", label: "Approvals", kinds: ["approve", "reject", "auto_approve", "blocked"] },
   { id: "work", label: "Work", kinds: ["run", "qa", "schedule"] },

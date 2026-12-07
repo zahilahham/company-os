@@ -14,7 +14,7 @@ export interface ChatItem {
 }
 
 export type MissionKind = "ask" | "order" | "action" | "hire";
-export type OfficeTab = "inbox" | "schedules" | "finance" | "policy" | "audit";
+export type OfficeTab = "inbox" | "people" | "schedules" | "finance" | "policy" | "audit";
 
 /** A team member producing a deliverable at their desk. Several can work at once. */
 export interface Working {
@@ -54,7 +54,11 @@ export interface State {
   speed: 1 | 2 | 3;
   depth: Depth;
   selected: string | null; // inspected department id
-  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office";
+  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office" | "backfill" | "person";
+  /** Backfill shown in the HR interview modal. */
+  backfillId: string | null;
+  /** Team member shown in the person card. */
+  person: { deptId: string; name: string } | null;
   /** Open tab of the CEO office. */
   officeTab: OfficeTab;
   /** Department to pre-select when adding a standing order. */
@@ -100,6 +104,8 @@ let state: State = {
   modal: null,
   officeTab: "inbox",
   scheduleFor: null,
+  backfillId: null,
+  person: null,
   bg: null,
   viewing: null,
   harnessFor: null,

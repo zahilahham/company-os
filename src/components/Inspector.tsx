@@ -6,6 +6,7 @@ import { HarnessSummary } from "./Harness";
 import { openOffice } from "./Office";
 import { SENIORITY, modelInfo } from "../../shared/harness";
 import { describeCadence } from "../../shared/ops";
+import { TeamList } from "./People";
 
 export function Inspector() {
   const dept = useStore((s) => s.company?.departments.find((d) => d.id === s.selected));
@@ -48,11 +49,7 @@ export function Inspector() {
       </div>
 
       <h4>Team</h4>
-      <ul className="team">
-        {dept.team.map((t) => (
-          <li key={t.name}><b>{t.name}</b> <span className="muted">· {t.role}</span></li>
-        ))}
-      </ul>
+      <TeamList dept={dept} />
 
       <h4>Owns</h4>
       <div className="chips">

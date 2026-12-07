@@ -3,6 +3,94 @@
 export interface Person {
   name: string;
   role: string;
+  /** Who fills the seat. Missing = "ai" (generated team members are AI agents). Humans are never assigned AI work. */
+  kind?: "human" | "ai";
+  /** vacant = the person left and the seat waits for a backfill. Missing = active. */
+  status?: "active" | "vacant";
+  /** Who this person reports to: a name in the company, or "CEO". Missing = the department head. */
+  reportsTo?: string;
+  /** What the seat actually does, learned in the HR intake interview (backfilled AI employees). */
+  profile?: RoleProfile;
+  /** AI employees hired through a backfill run on their own seniority (model). */
+  seniority?: Seniority;
+  hiredAt?: string;
+  /** Who held the seat before (backfills). */
+  replaced?: string;
+  vacatedAt?: string;
+  /** First-week checklist for a new AI employee. */
+  onboarding?: { item: string; done: boolean }[];
+  /** Direct messages between the CEO and this person (last 30). */
+  chat?: ChatLine[];
+}
+
+export interface ChatLine {
+  from: "ceo" | "them";
+  text: string;
+  at: string;
+  /** An action filed from this message. */
+  actionId?: string;
+  escalated?: boolean;
+}
+
+/** One recurring duty of a role; becomes a standing order when the AI employee starts. */
+export interface Duty {
+  title: string;
+  cadence: Cadence;
+  time: string;
+  dayOfWeek?: number;
+  dayOfMonth?: number;
+  deliverableType: string;
+  brief: string;
+}
+
+/** Everything a new hire needs to do the job: learned from the manager in the HR intake interview. */
+export interface RoleProfile {
+  title: string;
+  /** Why the seat exists, in 1-3 sentences. */
+  summary: string;
+  reportsTo: string;
+  responsibilities: string[];
+  duties: Duty[];
+  /** What they produce, and for whom. */
+  deliverables: string[];
+  /** Systems and tools the role uses. */
+  tools: string[];
+  /** People and teams they work with. */
+  stakeholders: string[];
+  /** How the manager judges good work. */
+  kpis: string[];
+  /** Decisions they may take alone. */
+  decides: string[];
+  /** What they must hand to their manager. */
+  escalates: string[];
+  /** In-flight work, gotchas, context from the previous person. */
+  handover: string[];
+}
+
+export type InterviewTopic = "role" | "reporting" | "duties" | "deliverables" | "tools" | "stakeholders" | "kpis" | "authority" | "handover";
+
+/** HR backfilling a missing person: intake interview with the CEO/manager, a role profile, then an AI hire. */
+export interface Backfill {
+  id: string;
+  deptId: string;
+  /** Name of the person who left (empty = a brand-new seat). */
+  seat: string;
+  /** The seat's role title as it was. */
+  role: string;
+  status: "interviewing" | "drafted" | "onboarded" | "cancelled";
+  /** HR person running the interview. */
+  interviewer: string;
+  /** topic = what HR's question was about (demo engine bookkeeping). */
+  transcript: { from: "hr" | "ceo"; text: string; at: string; topic?: InterviewTopic }[];
+  covered: InterviewTopic[];
+  /** HR thinks it has enough to write the profile. */
+  ready: boolean;
+  profile?: RoleProfile;
+  /** Suggested name for the AI employee. */
+  suggestedName?: string;
+  hiredName?: string;
+  createdAt: string;
+  costUsd?: number;
 }
 
 export interface DepartmentHead {
@@ -146,6 +234,8 @@ export interface Action {
   scheduleId?: string;
   /** The head's quality review against the brief (proof of done). */
   qa?: QaResult;
+  /** Team member this order is addressed to (the head still hands it over). */
+  assignTo?: string;
 }
 
 /** One acceptance check the head ran on a deliverable. */
@@ -187,6 +277,8 @@ export interface Schedule {
   lastActionId?: string;
   lastStatus?: "done" | "review" | "failed" | "skipped";
   runs: number;
+  /** Team member who owns this duty (e.g. a backfilled AI employee). Missing = the head picks. */
+  assignee?: string;
 }
 
 /** Company-wide rules the CEO sets once instead of approving every single thing. */
@@ -203,7 +295,7 @@ export interface Policy {
   qaReview: boolean;
 }
 
-export type InboxKind = "report" | "approval" | "alert" | "failure" | "hire";
+export type InboxKind = "report" | "approval" | "alert" | "failure" | "hire" | "escalation";
 
 /** Something for the CEO: a scheduled report, an approval request, a budget alert… */
 export interface InboxItem {
@@ -223,7 +315,7 @@ export interface AuditEntry {
   at: string;
   /** "CEO", "Scheduler", "Policy", or a department name. */
   actor: string;
-  kind: "hire" | "dissolve" | "harness" | "seniority" | "policy" | "schedule" | "approve" | "reject" | "auto_approve" | "blocked" | "budget" | "run" | "qa" | "company";
+  kind: "hire" | "dissolve" | "harness" | "seniority" | "policy" | "schedule" | "approve" | "reject" | "auto_approve" | "blocked" | "budget" | "run" | "qa" | "company" | "people";
   text: string;
   deptId?: string;
   actionId?: string;
@@ -244,6 +336,8 @@ export interface Company {
   spend: Record<string, Record<string, number>>;
   /** Budget alerts already sent: key → "YYYY-MM". */
   alerts?: Record<string, string>;
+  /** HR backfills: intake interviews and AI hires replacing people who left. */
+  backfills: Backfill[];
 }
 
 /** Live notifications pushed to every open client (GET /api/events). */

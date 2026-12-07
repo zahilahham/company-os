@@ -19,6 +19,7 @@ const EMPTY: Company = {
   inbox: [],
   audit: [],
   spend: {},
+  backfills: [],
 };
 
 /** Every company starts with People & HR: the department that recruits all the others. */
@@ -76,6 +77,7 @@ function load(): Company {
       inbox: raw.inbox ?? [],
       audit: raw.audit ?? [],
       spend: raw.spend ?? {},
+      backfills: raw.backfills ?? [],
     };
     // Older saves tracked lifetime spend: treat it as this month's.
     const m = monthKey();

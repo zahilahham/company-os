@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Bot } from "./Bot";
 import type { RoomBox } from "./layout";
 import { setState, speakerKey, useStore, type ChatItem } from "./store";
+import { startBackfill } from "../components/People";
 
 function useFitScale(w: number, h: number) {
   const ref = useRef<HTMLDivElement>(null);
@@ -108,12 +109,13 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
         </>
       ) : (
         <>
-          {d!.team.slice(0, 3).map((t, i) => (
+          {d!.team.slice(0, 4).map((t, i) => (
             <div
               key={t.name}
-              className={`workstation ${working?.assignee === t.name ? "working" : ""}`}
-              style={{ left: 22 + i * 86, top: room.row === "top" ? 46 : 108 }}
-              title={`${t.name} — ${t.role}`}
+              className={`workstation ${working?.assignee === t.name ? "working" : ""} ${t.status === "vacant" ? "vacant" : ""} ${t.kind === "human" ? "human" : ""} ${t.profile ? "hire" : ""}`}
+              style={{ left: 22 + i * (d!.team.length > 3 ? 62 : 86), top: room.row === "top" ? 46 : 108 }}
+              title={t.status === "vacant" ? `Vacant: ${t.role} (was ${t.name}). Click to backfill with AI.` : `${t.name} — ${t.role}${t.kind === "human" ? " (human)" : t.profile ? " (AI hire)" : ""}`}
+              onClick={t.status === "vacant" ? (e) => { e.stopPropagation(); void startBackfill(d!.id, t.name); } : undefined}
             >
               {working?.assignee === t.name && (
                 <div className="work-pop">
@@ -121,11 +123,16 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
                   <div className="work-bar"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
                 </div>
               )}
-              <div className="desk"><div className="monitor" style={{ ["--glow" as string]: d!.color }} /></div>
-              <div className="staff" style={{ animationDelay: `${i * 0.7}s` }}>
-                <Bot color={d!.color} variant="staff" size={26} facing={1} />
-              </div>
-              {working?.assignee !== t.name && <div className="nameplate">{t.name.split(" ")[0]}</div>}
+              <div className="desk"><div className="monitor" style={{ ["--glow" as string]: t.status === "vacant" ? "#2a3350" : d!.color }} /></div>
+              {t.status === "vacant" ? (
+                <div className="empty-chair">🪑</div>
+              ) : (
+                <div className="staff" style={{ animationDelay: `${i * 0.7}s` }}>
+                  <Bot color={t.kind === "human" ? "#c9b48a" : d!.color} variant="staff" size={26} facing={1} />
+                  {(t.kind === "human" || t.profile) && <span className="seat-tag">{t.kind === "human" ? "👤" : "✨"}</span>}
+                </div>
+              )}
+              {working?.assignee !== t.name && <div className="nameplate">{t.status === "vacant" ? "VACANT" : t.name.split(" ")[0]}</div>}
             </div>
           ))}
           <div className="plant" style={{ right: 10, top: room.row === "top" ? 140 : 40 }}>🌿</div>

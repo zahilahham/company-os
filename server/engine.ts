@@ -1,4 +1,4 @@
-import type { Action, Candidate, Company, Department, Hire, RouteStep } from "../shared/types";
+import type { Action, Backfill, Candidate, ChatLine, Company, Department, Hire, InterviewTopic, Person, RoleProfile, RouteStep } from "../shared/types";
 import type { ToolRequest } from "./tools";
 
 /** What Claude (or the demo engine) produces when a department is founded. */
@@ -77,6 +77,33 @@ export interface Review {
   fix: string;
 }
 
+/** HR's next move in an intake interview. */
+export interface InterviewTurn {
+  /** What HR says next: one question (with a short reaction to the last answer), or a wrap-up. */
+  say: string;
+  /** Every topic that is now sufficiently covered. */
+  covered: InterviewTopic[];
+  /** HR has enough to write the role profile. */
+  ready: boolean;
+  /** Topic the question is about, if the engine tracks it. */
+  topic?: InterviewTopic;
+}
+
+export interface DraftedProfile {
+  profile: RoleProfile;
+  /** Name for the AI employee taking the seat. */
+  name: string;
+}
+
+/** An employee's answer to a direct message from the CEO. */
+export interface ChatReply {
+  reply: string;
+  /** The message asks for a piece of work: file it as an order for this person. */
+  task?: { title: string; brief: string; deliverableType: string };
+  /** Outside their authority: what they hand to their manager. */
+  escalate?: string;
+}
+
 export type OnDelta = (text: string) => void;
 export type OnUsage = (u: Usage) => void;
 
@@ -118,4 +145,12 @@ export interface Engine {
   review(company: Company, dept: Department, action: Action, deliverable: string, onUsage: OnUsage): Promise<Review>;
   /** Head reviews the deliverable and signs off (1-2 sentences), streamed. */
   signoff(company: Company, dept: Department, action: Action, assignee: string, deliverable: string, onDelta: OnDelta, onUsage: OnUsage): Promise<string>;
+
+  // ---- people: backfills ----
+  /** HR interviews the CEO/manager about a missing person, one question at a time. Runs on HR's harness. */
+  interview(company: Company, hr: Department, dept: Department, b: Backfill, onUsage: OnUsage): Promise<InterviewTurn>;
+  /** HR turns the interview into a role profile and names the AI employee. */
+  draftProfile(company: Company, hr: Department, dept: Department, b: Backfill, onUsage: OnUsage): Promise<DraftedProfile>;
+  /** A team member answers a direct message from the CEO, in role. Runs on the member's harness. */
+  chat(company: Company, dept: Department, person: Person, history: ChatLine[], message: string, onUsage: OnUsage): Promise<ChatReply>;
 }

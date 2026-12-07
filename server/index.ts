@@ -2,7 +2,8 @@ import express from "express";
 import crypto from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
-import type { Action, ActionStatus, AskRequest, Cadence, Company, Department, Hire, MissionEvent, Policy, QaResult, RunRequest, Schedule, Seniority, ServerInfo, Speaker, ToolCall } from "../shared/types";
+import type { Action, ActionStatus, AskRequest, Backfill, Cadence, Company, Department, Harness, Hire, MissionEvent, Person, Policy, QaResult, RunRequest, Schedule, Seniority, ServerInfo, Speaker, ToolCall } from "../shared/types";
+import { assignable, emptyProfile, isHuman, isVacant, managerOf, memberHarness, memberOf, MUST_COVER, ONBOARDING, sanitizeProfile } from "../shared/people";
 import type { Engine, Finding, Line, OnUsage, ProposedAction, Upstream, Usage } from "./engine";
 import { costUsd, DEFAULT_HARNESS, fmtUsd, harnessForSeniority, harnessOf, modelInfo, sanitizeHarness, seniorityOf, SENIORITY } from "../shared/harness";
 import { companyMonthSpend, describeCadence, deptMonthSpend, nextRun, overCompanyBudget, overDeptBudget, policyOf } from "../shared/ops";
@@ -47,11 +48,11 @@ function relayUsage(u: Usage) {
 }
 
 /** Usage callback that charges the department (and action) at the department's model price. */
-function meter(dept: Department, action: Action | undefined, tick: OnUsage): OnUsage {
+function meter(dept: Department, action: Action | undefined, tick: OnUsage, harness?: Harness): OnUsage {
   return (u) => {
     tick(u);
     addTokens(u);
-    const cost = costUsd(harnessOf(dept), u);
+    const cost = costUsd(harness ?? harnessOf(dept), u);
     if (action) action.costUsd = (action.costUsd ?? 0) + cost;
     recordSpend(dept.id, cost);
   };
@@ -185,6 +186,7 @@ app.delete("/api/departments/:id", (req, res) => {
   c.departments = c.departments.filter((x) => x.id !== req.params.id);
   const dropped = c.schedules.filter((s) => s.deptId === req.params.id).length;
   c.schedules = c.schedules.filter((s) => s.deptId !== req.params.id);
+  for (const b of c.backfills) if (b.deptId === req.params.id && b.status !== "onboarded") b.status = "cancelled";
   if (d) audit({ actor: "CEO", kind: "dissolve", text: `Dissolved ${d.name}${dropped ? ` and cancelled its ${dropped} standing order${dropped > 1 ? "s" : ""}` : ""}.`, deptId: d.id });
   save();
   res.json({ ok: true });
@@ -658,6 +660,7 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
     isRevision: boolean;
     upstream: Upstream[];
     usage: OnUsage;
+    workUsage: OnUsage;
     result: Promise<{ text?: string; err?: unknown }>;
   }
   const jobs: Job[] = [];
@@ -708,16 +711,19 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       const ko = await engine.kickoff(c, dept, a, usage);
       a.assignee = ko.assignee;
       await say(head, relay, instant(ko.reply));
+      // AI employees hired through a backfill work (and are billed) at their own seniority.
+      const member = memberOf(dept, ko.assignee);
+      const workUsage = member?.seniority ? meter(dept, a, tick, memberHarness(dept, member)) : usage;
 
       send({ type: "work_start", actionId: a.id, deptId: dept.id, assignee: ko.assignee, title: a.title });
       const staff: Speaker = { kind: "staff", deptId: dept.id, name: ko.assignee };
-      const result = say(staff, head, (d) => engine.produce(c, dept, a, ko.assignee, upstream, d, usage), {
+      const result = say(staff, head, (d) => engine.produce(c, dept, a, ko.assignee, upstream, d, workUsage), {
         deliverable: { actionId: a.id, title: a.title, type: a.deliverableType },
       }).then(
         (text) => (send({ type: "work_end", actionId: a.id }), { text }),
         (err) => (send({ type: "work_end", actionId: a.id }), { err }),
       );
-      jobs.push({ a, dept, assignee: ko.assignee, isRevision, upstream, usage, result });
+      jobs.push({ a, dept, assignee: ko.assignee, isRevision, upstream, usage, workUsage, result });
     } catch (err) {
       console.error(err);
       fail(a, err instanceof Error ? err.message : String(err));
@@ -727,7 +733,7 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
 
   // Phase 2: collect each deliverable as it's ready: quality review, sign-off, tools, done.
   for (const job of jobs) {
-    const { a, dept, assignee, isRevision, upstream, usage } = job;
+    const { a, dept, assignee, isRevision, upstream, usage, workUsage } = job;
     const r = await job.result;
     if (r.err !== undefined || r.text === undefined) {
       console.error(r.err);
@@ -755,7 +761,7 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
           a.deliverable = deliverable;
           send({ type: "work_start", actionId: a.id, deptId: dept.id, assignee, title: `Rework: ${a.title}` });
           try {
-            deliverable = await say(staff, head, (d) => engine.produce(c, dept, a, assignee, upstream, d, usage), {
+            deliverable = await say(staff, head, (d) => engine.produce(c, dept, a, assignee, upstream, d, workUsage), {
               deliverable: { actionId: a.id, title: `${a.title} (rework)`, type: a.deliverableType },
             });
           } finally {
@@ -779,8 +785,17 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       const signoff = await say(head, relay, (d) => engine.signoff(c, dept, a, assignee, deliverable, d, usage));
       a.deliverable = deliverable;
       a.signoff = signoff;
-      a.model = h.model;
+      const member = memberOf(dept, assignee);
+      a.model = memberHarness(dept, member).model;
       a.qa = qa;
+      if (member?.onboarding) {
+        // Onboarding checklist: the first-week plan, then the first real task.
+        const i = /first-week plan/i.test(a.deliverableType) ? 2 : a.scheduleId ? -1 : 3;
+        if (i >= 0 && member.onboarding[i] && !member.onboarding[i].done) {
+          member.onboarding[i].done = true;
+          audit({ actor: dept.name, kind: "people", text: `${member.name} onboarding: ${member.onboarding[i].item.toLowerCase()} ("${a.title}").`, deptId: dept.id, actionId: a.id });
+        }
+      }
 
       let calls = [] as NonNullable<Action["toolCalls"]>;
       if (engine.mode === "demo" || Object.values(h.tools).some(Boolean)) {
@@ -816,16 +831,16 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       dept.memory = dept.memory.slice(-12);
       save();
       send({ type: "action", action: a });
-      audit({ actor, kind: "run", text: `${dept.name} delivered "${a.title}" (${fmtUsd(a.costUsd ?? 0)} on ${h.model}).`, deptId: dept.id, actionId: a.id });
+      audit({ actor, kind: "run", text: `${dept.name} delivered "${a.title}" (${fmtUsd(a.costUsd ?? 0)} on ${a.model}).`, deptId: dept.id, actionId: a.id });
       if (pending.length) {
         notify({ kind: "approval", title: `✋ ${dept.name} needs your OK`, body: pending.map(describe).join("\n"), deptId: dept.id, actionId: a.id });
       }
       finishScheduled(a);
 
       const kind = a.deliverableType.toLowerCase();
-      const cost = a.costUsd ? ` Cost: ${fmtUsd(a.costUsd)} on ${h.model}.` : "";
+      const cost = a.costUsd ? ` Cost: ${fmtUsd(a.costUsd)} on ${a.model}.` : "";
       const qaNote = qa ? (qa.pass ? ` ✔ Passed ${first}'s review${qa.reworks ? " after one rework" : ""}.` : ` ⚠️ Didn't fully pass ${first}'s review: check the flagged items.`) : ` ${first} signed off.`;
-      report.push(`📄 Delivered: **${a.title}**, ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} by ${assignee} (${dept.name}).${qaNote}${cost}`);
+      report.push(`📄 Delivered: **${a.title}**, ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} by ${assignee}${member?.profile ? " (AI hire)" : ""} (${dept.name}).${qaNote}${cost}`);
       if (pending.length) report.push(`✋ Needs your OK before anything happens: ${pending.map(describe).join("; ")}. Approve or reject it on the Actions board.`);
       if (blockedCalls.length) report.push(`⛔ Blocked by guardrails: ${blockedCalls.map((t) => `${describe(t)} (${t.reason})`).join("; ")}`);
     } catch (err) {
@@ -900,6 +915,7 @@ function sanitizeSchedule(raw: Record<string, unknown>, base?: Schedule): Omit<S
     lastRunAt: base?.lastRunAt,
     lastActionId: base?.lastActionId,
     lastStatus: base?.lastStatus,
+    assignee: raw.assignee === undefined ? base?.assignee : String(raw.assignee).trim().slice(0, 80) || undefined,
   };
 }
 
@@ -959,6 +975,7 @@ app.post("/api/schedules/:id/file", (req, res) => {
 function fileScheduled(s: Schedule): Action {
   const a = newAction({ deptId: s.deptId, title: s.title, brief: s.brief, deliverableType: s.deliverableType }, "queued", `Standing order · ${describeCadence(s)}`);
   a.scheduleId = s.id;
+  if (s.assignee) a.assignTo = s.assignee;
   s.lastRunAt = new Date().toISOString();
   s.runs += 1;
   save();
@@ -1010,6 +1027,297 @@ async function schedulerTick() {
 }
 setInterval(() => void schedulerTick(), 20000);
 setTimeout(() => void schedulerTick(), 3000);
+
+// ---------------- people: seats, HR backfills, direct messages ----------------
+
+function findPerson(deptId: string, name: string) {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === deptId);
+  return { c, d, p: d ? memberOf(d, decodeURIComponent(name)) : undefined };
+}
+
+const everyone = (c: Company) => c.departments.flatMap((d) => [d.head.name, ...d.team.map((t) => t.name)]).map((n) => n.toLowerCase());
+
+/** Add a seat: a real (human) colleague, or an AI team member. */
+app.post("/api/departments/:id/people", (req, res) => {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === req.params.id);
+  if (!d) return res.status(404).json({ error: "Department not found" });
+  const name = String(req.body?.name ?? "").trim().slice(0, 60);
+  const role = String(req.body?.role ?? "").trim().slice(0, 60);
+  if (!name || !role) return res.status(400).json({ error: "Name and role are required." });
+  if (d.team.length >= 4) return res.status(400).json({ error: "A department has 4 seats max in this POC." });
+  if (everyone(c).includes(name.toLowerCase())) return res.status(400).json({ error: `${name} already works here.` });
+  const p: Person = { name, role, kind: req.body?.kind === "human" ? "human" : "ai", status: "active", reportsTo: String(req.body?.reportsTo ?? "").trim().slice(0, 60) || undefined, hiredAt: new Date().toISOString() };
+  d.team.push(p);
+  audit({ actor: "CEO", kind: "people", text: `Added ${name} (${role}, ${p.kind === "human" ? "human" : "AI"}) to ${d.name}.`, deptId: d.id });
+  save();
+  changed();
+  res.json(d);
+});
+
+/** Change a seat: mark the person as left (vacant), human/AI, reporting line, onboarding checklist. */
+app.patch("/api/departments/:id/people/:name", (req, res) => {
+  const { d, p } = findPerson(req.params.id, req.params.name);
+  if (!d || !p) return res.status(404).json({ error: "Person not found" });
+  const body = req.body ?? {};
+  if (body.status === "vacant" && !isVacant(p)) {
+    p.status = "vacant";
+    p.vacatedAt = new Date().toISOString();
+    p.chat = undefined;
+    audit({ actor: "CEO", kind: "people", text: `${p.name} (${p.role}) left ${d.name}. Seat is open.`, deptId: d.id });
+    notify({ kind: "alert", title: `🪑 ${d.name} is down one: ${p.role}`, body: `${p.name} left. People & HR can backfill the seat with an AI employee after a short interview.`, deptId: d.id });
+  }
+  if (body.kind === "human" || body.kind === "ai") p.kind = body.kind;
+  if (typeof body.reportsTo === "string") p.reportsTo = body.reportsTo.trim().slice(0, 60) || undefined;
+  if (typeof body.role === "string" && body.role.trim()) p.role = body.role.trim().slice(0, 60);
+  if (Number.isInteger(body.onboardingIndex) && p.onboarding?.[body.onboardingIndex]) {
+    const item = p.onboarding[body.onboardingIndex];
+    item.done = !item.done;
+    audit({ actor: "CEO", kind: "people", text: `${p.name} onboarding: "${item.item}" ${item.done ? "done" : "reopened"}.`, deptId: d.id });
+  }
+  save();
+  changed();
+  res.json(d);
+});
+
+app.delete("/api/departments/:id/people/:name", (req, res) => {
+  const { c, d, p } = findPerson(req.params.id, req.params.name);
+  if (!d || !p) return res.status(404).json({ error: "Person not found" });
+  d.team = d.team.filter((x) => x !== p);
+  for (const s of c.schedules) if (s.deptId === d.id && s.assignee === p.name) s.assignee = undefined;
+  audit({ actor: "CEO", kind: "people", text: `Removed the ${p.role} seat (${p.name}) from ${d.name}.`, deptId: d.id });
+  save();
+  changed();
+  res.json(d);
+});
+
+function hrOf(c: Company): Department | undefined {
+  return c.departments.find((d) => d.recruiter);
+}
+
+/** One HR interview turn: ask the engine, record the line, charge HR. */
+async function interviewTurn(c: Company, b: Backfill) {
+  const hr = hrOf(c);
+  const d = c.departments.find((x) => x.id === b.deptId);
+  if (!hr || !d) throw new Error("People & HR or the department no longer exists.");
+  const blocked = budgetBlock(c, hr);
+  if (blocked) throw new Error(`HR can't continue: ${blocked}.`);
+  const before = hr.spentUsd ?? 0;
+  const t = await engine.interview(c, hr, d, b, meter(hr, undefined, () => {}));
+  b.costUsd = (b.costUsd ?? 0) + Math.max(0, (hr.spentUsd ?? 0) - before);
+  b.transcript.push({ from: "hr", text: t.say, at: new Date().toISOString(), topic: t.topic });
+  b.covered = t.covered;
+  b.ready = t.ready && MUST_COVER.every((x) => t.covered.includes(x));
+}
+
+/** Open a backfill for a vacant seat (or a brand-new seat): HR asks its first question. */
+app.post("/api/backfills", async (req, res) => {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === req.body?.deptId);
+  if (!d) return res.status(404).json({ error: "Department not found" });
+  const hr = hrOf(c);
+  if (!hr) return res.status(400).json({ error: "There's no People & HR department to run the backfill." });
+  const seat = String(req.body?.seat ?? "").trim();
+  const p = seat ? memberOf(d, seat) : undefined;
+  if (seat && !p) return res.status(404).json({ error: "Seat not found" });
+  if (p && !isVacant(p)) return res.status(400).json({ error: `${p.name} is still here. Mark them as left first.` });
+  if (!p && d.team.length >= 4) return res.status(400).json({ error: "A department has 4 seats max in this POC." });
+  const open = c.backfills.find((b) => b.deptId === d.id && b.seat === (p?.name ?? "") && (b.status === "interviewing" || b.status === "drafted"));
+  if (open && p) return res.json(open);
+  const role = p?.role ?? (String(req.body?.role ?? "").trim().slice(0, 60) || "Team member");
+  const interviewer = hr.team.find((t) => !isVacant(t) && /talent|recruit|people/i.test(t.role))?.name ?? hr.head.name;
+  const b: Backfill = { id: id(), deptId: d.id, seat: p?.name ?? "", role, status: "interviewing", interviewer, transcript: [], covered: [], ready: false, createdAt: new Date().toISOString() };
+  try {
+    await interviewTurn(c, b);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+  c.backfills.push(b);
+  c.backfills = c.backfills.slice(-30);
+  audit({ actor: "People & HR", kind: "people", text: `${interviewer} opened a backfill for ${p ? `${p.name}'s seat` : `a new ${role} seat`} in ${d.name}.`, deptId: d.id });
+  save();
+  changed();
+  res.json(b);
+});
+
+app.post("/api/backfills/:id/answer", async (req, res) => {
+  const c = getCompany();
+  const b = c.backfills.find((x) => x.id === req.params.id);
+  if (!b || b.status !== "interviewing") return res.status(404).json({ error: "No interview in progress." });
+  const text = String(req.body?.text ?? "").trim().slice(0, 6000);
+  if (!text) return res.status(400).json({ error: "Type an answer (or 'skip')." });
+  b.transcript.push({ from: "ceo", text, at: new Date().toISOString() });
+  try {
+    await interviewTurn(c, b);
+  } catch (err) {
+    b.transcript.pop();
+    return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+  save();
+  res.json(b);
+});
+
+/** HR writes the role profile from the interview. */
+app.post("/api/backfills/:id/draft", async (req, res) => {
+  const c = getCompany();
+  const b = c.backfills.find((x) => x.id === req.params.id);
+  if (!b || (b.status !== "interviewing" && b.status !== "drafted")) return res.status(404).json({ error: "No interview to draft from." });
+  const hr = hrOf(c);
+  const d = c.departments.find((x) => x.id === b.deptId);
+  if (!hr || !d) return res.status(400).json({ error: "People & HR or the department no longer exists." });
+  if (!b.transcript.some((l) => l.from === "ceo")) return res.status(400).json({ error: "Answer at least one question first." });
+  const blocked = budgetBlock(c, hr);
+  if (blocked) return res.status(400).json({ error: `HR can't continue: ${blocked}.` });
+  try {
+    const before = hr.spentUsd ?? 0;
+    const out = await engine.draftProfile(c, hr, d, b, meter(hr, undefined, () => {}));
+    b.costUsd = (b.costUsd ?? 0) + Math.max(0, (hr.spentUsd ?? 0) - before);
+    b.profile = sanitizeProfile(out.profile, emptyProfile(b.role, d.head.name));
+    let name = out.name.trim().slice(0, 60) || "Alex Rivera";
+    if (everyone(c).includes(name.toLowerCase())) name = `${name.split(" ")[0]} ${["Rivera", "Haddad", "Okoro", "Lund"][c.backfills.length % 4]}`;
+    b.suggestedName = name;
+    b.status = "drafted";
+    audit({ actor: "People & HR", kind: "people", text: `${b.interviewer} drafted the ${b.profile.title} role profile for ${d.name} (${b.profile.duties.length} recurring duties).`, deptId: d.id });
+    save();
+    res.json(b);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.put("/api/backfills/:id/profile", (req, res) => {
+  const c = getCompany();
+  const b = c.backfills.find((x) => x.id === req.params.id);
+  if (!b?.profile || b.status !== "drafted") return res.status(404).json({ error: "No drafted profile." });
+  b.profile = sanitizeProfile(req.body?.profile, b.profile);
+  if (typeof req.body?.name === "string" && req.body.name.trim()) b.suggestedName = req.body.name.trim().slice(0, 60);
+  save();
+  res.json(b);
+});
+
+/** The AI employee takes the seat: profile, reporting line, seniority, standing orders, first-week plan. */
+app.post("/api/backfills/:id/onboard", (req, res) => {
+  const c = getCompany();
+  const b = c.backfills.find((x) => x.id === req.params.id);
+  if (!b?.profile || b.status !== "drafted") return res.status(404).json({ error: "Draft the role profile first." });
+  const d = c.departments.find((x) => x.id === b.deptId);
+  if (!d) return res.status(404).json({ error: "Department not found" });
+  if (req.body?.profile) b.profile = sanitizeProfile(req.body.profile, b.profile);
+  const name = String(req.body?.name ?? b.suggestedName ?? "").trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: "Name the new hire." });
+  if (everyone(c).filter((n) => n !== b.seat.toLowerCase()).includes(name.toLowerCase())) return res.status(400).json({ error: `${name} already works here. Pick another name.` });
+  const level = (SENIORITY.find((s) => s.level === req.body?.seniority)?.level ?? "mid") as Seniority;
+  const pr = b.profile;
+  const old = b.seat ? memberOf(d, b.seat) : undefined;
+  if (b.seat && (!old || !isVacant(old))) return res.status(400).json({ error: "That seat is no longer vacant." });
+  if (!old && d.team.length >= 4) return res.status(400).json({ error: "A department has 4 seats max in this POC." });
+  const now = new Date().toISOString();
+  const hire: Person = {
+    name,
+    role: pr.title,
+    kind: "ai",
+    status: "active",
+    reportsTo: pr.reportsTo,
+    profile: pr,
+    seniority: level,
+    hiredAt: now,
+    replaced: old?.name,
+    onboarding: ONBOARDING.map((item, i) => ({ item, done: i === 0 })),
+    chat: [],
+  };
+  if (old) d.team[d.team.indexOf(old)] = hire;
+  else d.team.push(hire);
+
+  // Recurring duties become standing orders owned by the new hire.
+  const pick: number[] = Array.isArray(req.body?.duties) ? req.body.duties.filter((i: unknown) => Number.isInteger(i)) : pr.duties.map((_, i) => i);
+  let made = 0;
+  for (const i of pick) {
+    const du = pr.duties[i];
+    if (!du || c.schedules.length >= 40) continue;
+    const s = sanitizeSchedule({ ...du, deptId: d.id, title: `${du.title} (${name.split(" ")[0]})`, assignee: name });
+    if (typeof s === "string") continue;
+    c.schedules.push({ ...s, id: id(), createdAt: now, nextRunAt: nextRun(s).toISOString(), runs: 0 });
+    made++;
+  }
+  if (made || !pr.duties.length) hire.onboarding![1].done = true;
+  for (const s of c.schedules) if (s.deptId === d.id && old && s.assignee === old.name) s.assignee = name;
+
+  // Proof they understood the job: a first-week plan, reviewed by the head before it reaches the CEO.
+  const mgr = managerOf(d, hire);
+  const a = newAction(
+    {
+      deptId: d.id,
+      title: `First-week plan: ${name}`,
+      brief: `${name} just took over the ${pr.title} seat${old ? ` from ${old.name}` : ""}. Write a first-week plan that proves you understood the role: your purpose, what you own, your recurring work with timing, the handover items you are picking up with next steps, what you decide alone vs escalate to ${mgr}, and how ${mgr} will judge your work.`,
+      deliverableType: "First-week plan",
+    },
+    "queued",
+    `Onboarding · ${name}`,
+  );
+  a.assignTo = name;
+
+  b.status = "onboarded";
+  b.hiredName = name;
+  const hr = hrOf(c);
+  hr?.memory.push({ question: `[Backfill] ${pr.title} in ${d.name}`, answer: `Interviewed the CEO and onboarded ${name} (${seniorityOf(level).label}, AI)${old ? ` to replace ${old.name}` : ""}. Reports to ${mgr}.`, at: now });
+  if (hr) hr.memory = hr.memory.slice(-12);
+  audit({ actor: "CEO", kind: "hire", text: `Hired ${name} (${seniorityOf(level).label} ${pr.title}, AI) into ${d.name}${old ? `, replacing ${old.name}` : ""}. Reports to ${mgr}. ${made} standing order${made === 1 ? "" : "s"} created.`, deptId: d.id, actionId: a.id });
+  notify({ kind: "hire", title: `🎉 ${name} joined ${d.name}`, body: `${pr.title}, reporting to ${mgr}. First-week plan is on its way.`, deptId: d.id, actionId: a.id });
+  save();
+  changed();
+  res.json({ dept: d, backfill: b, actionId: a.id });
+});
+
+app.post("/api/backfills/:id/cancel", (req, res) => {
+  const c = getCompany();
+  const b = c.backfills.find((x) => x.id === req.params.id);
+  if (!b) return res.status(404).json({ error: "Backfill not found" });
+  if (b.status !== "onboarded") b.status = "cancelled";
+  save();
+  changed();
+  res.json(b);
+});
+
+/** The CEO messages a team member directly. Requests become orders for them; out-of-scope asks go to their manager. */
+app.post("/api/departments/:id/people/:name/chat", async (req, res) => {
+  const { c, d, p } = findPerson(req.params.id, req.params.name);
+  if (!d || !p) return res.status(404).json({ error: "Person not found" });
+  if (isVacant(p)) return res.status(400).json({ error: "That seat is empty." });
+  if (isHuman(p)) return res.status(400).json({ error: `${p.name} is a human colleague; message them in your usual tools.` });
+  const message = String(req.body?.message ?? "").trim().slice(0, 2000);
+  if (!message) return res.status(400).json({ error: "Type a message." });
+  const blocked = budgetBlock(c, d);
+  if (blocked) return res.status(400).json({ error: `${p.name} can't reply: ${blocked}.` });
+  try {
+    const history = p.chat ?? [];
+    const out = await engine.chat(c, d, p, history, message, meter(d, undefined, () => {}, memberHarness(d, p)));
+    const now = new Date().toISOString();
+    const mine = { from: "ceo" as const, text: message, at: now };
+    const theirs: NonNullable<Person["chat"]>[number] = { from: "them", text: out.reply, at: now };
+    let action: Action | undefined;
+    if (out.task) {
+      action = newAction({ deptId: d.id, title: out.task.title, brief: out.task.brief, deliverableType: out.task.deliverableType }, "queued", `Direct message to ${p.name}`);
+      action.assignTo = p.name;
+      theirs.actionId = action.id;
+      audit({ actor: "CEO", kind: "run", text: `Asked ${p.name} (${d.name}) directly: "${action.title}".`, deptId: d.id, actionId: action.id });
+    }
+    if (out.escalate) {
+      theirs.escalated = true;
+      const mgr = managerOf(d, p);
+      notify({ kind: "escalation", title: `🙋 ${p.name} escalated to ${mgr}`, body: out.escalate, deptId: d.id });
+      audit({ actor: d.name, kind: "people", text: `${p.name} escalated to ${mgr}: ${out.escalate}`, deptId: d.id });
+    }
+    p.chat = [...history, mine, theirs].slice(-30);
+    save();
+    if (action) changed();
+    res.json({ dept: d, action });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
 
 // ---------------- policy, inbox, audit ----------------
 

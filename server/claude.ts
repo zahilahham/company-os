@@ -1,10 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import type { Action, Company, Department, Effort } from "../shared/types";
+import type { Action, Backfill, ChatLine, Company, Department, Effort, InterviewTopic, Person } from "../shared/types";
 import { harnessOf } from "../shared/harness";
+import { assignable, isHuman, isVacant, managerOf, memberHarness, memberOf, profileText, TOPICS } from "../shared/people";
 import { getBrand } from "./brand";
-import type { Charter, Engine, Finding, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
+import type { Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
 import type { ToolRequest } from "./tools";
 
 /** The courier bot's display name (white-label configurable). */
@@ -154,6 +155,72 @@ const KickoffSchema = z.object({
   assignee: z.string().describe("Exact name of the team member you assign"),
 });
 
+const TOPIC_IDS = TOPICS.map((t) => t.id) as [InterviewTopic, ...InterviewTopic[]];
+
+const InterviewSchema = z.object({
+  say: z.string().describe("What you say next, under 70 words: a brief, genuine reaction to the last answer, then exactly ONE question. If ready, a short wrap-up instead of a question."),
+  covered: z.array(z.enum(TOPIC_IDS)).describe("Every topic that is now covered well enough to write the role profile (cumulative)"),
+  ready: z.boolean().describe("True when every topic is covered, or the CEO asked to wrap up and the must-have topics are covered"),
+});
+
+const DutySchema = z.object({
+  title: z.string().describe("Short name, e.g. 'Weekly payroll check'"),
+  cadence: z.enum(["daily", "weekdays", "weekly", "monthly"]),
+  time: z.string().describe("Local time HH:MM"),
+  day_of_week: z.number().int().describe("weekly only: 0=Sunday..6=Saturday; otherwise 1"),
+  day_of_month: z.number().int().describe("monthly only: 1-28; otherwise 1"),
+  deliverable_type: z.string().describe("1-3 words, e.g. 'Status report'"),
+  brief: z.string().describe("2-3 sentences: exactly what to produce each time, for whom, with the specifics the manager gave"),
+});
+
+const ProfileSchema = z.object({
+  name: z.string().describe("A realistic, diverse first and last name for the AI employee taking the seat, not used in the company"),
+  title: z.string(),
+  summary: z.string().describe("1-3 sentences: why the seat exists"),
+  reports_to: z.string().describe("Exact name of their manager as the CEO said it, or 'CEO'"),
+  responsibilities: z.array(z.string()).describe("4-8 concrete responsibilities"),
+  duties: z.array(DutySchema).describe("0-6 recurring duties the manager described, with their timing"),
+  deliverables: z.array(z.string()).describe("What they produce and who receives it"),
+  tools: z.array(z.string()),
+  stakeholders: z.array(z.string()),
+  kpis: z.array(z.string()).describe("How the manager judges good work"),
+  decides: z.array(z.string()).describe("Decisions they may take alone"),
+  escalates: z.array(z.string()).describe("What they must always hand to their manager"),
+  handover: z.array(z.string()).describe("In-flight work, open issues, gotchas"),
+});
+
+const ChatSchema = z.object({
+  reply: z.string().describe("Your reply to the CEO, in character, under 120 words. Plain prose."),
+  task: z.object({
+    needed: z.boolean().describe("True only if the CEO asks you to produce a piece of work (a document, report, draft, plan…) that is within your role"),
+    title: z.string().describe("Imperative, under 9 words; empty if not needed"),
+    brief: z.string().describe("1-3 sentences, keeping every detail the CEO gave; empty if not needed"),
+    deliverable_type: z.string().describe("1-3 words; empty if not needed"),
+  }),
+  escalate: z.object({
+    needed: z.boolean().describe("True if the request needs a decision outside your authority (see 'Always escalate')"),
+    what: z.string().describe("One sentence for your manager: what needs deciding and why; empty if not needed"),
+  }),
+});
+
+function teamLine(d: Department): string {
+  return d.team
+    .map((t) => `${t.name} (${t.role}${isVacant(t) ? ", seat vacant" : isHuman(t) ? ", human colleague, not an AI agent" : ""}${t.profile ? ", AI hire with a role profile" : ""})`)
+    .join(", ");
+}
+
+/** System prompt for an AI employee working from their role profile. */
+function employeeSystem(c: Company, d: Department, p: Person): string {
+  return `You are ${p.name}, ${p.role} in the ${d.name} department of ${c.name || "the company"}, reporting to ${managerOf(d, p)}.
+${p.replaced ? `You took over this seat from ${p.replaced}, who left. Everything you know about the job comes from your role profile below, written by HR after interviewing your manager.` : ""}
+
+${p.profile ? profileText(p.profile) : ""}
+
+${companyContext(c)}
+
+Work exactly within this role. Follow your manager's way of working described above. When something is outside what you may decide alone, say so and escalate to ${managerOf(d, p)} instead of deciding it.`;
+}
+
 function companyContext(c: Company): string {
   const depts = c.departments
     .map((d) => `- ${d.name} (id: ${d.id}) — head: ${d.head.name}, ${d.head.title}. Mission: ${d.mission}. Owns: ${d.responsibilities.join("; ")}`)
@@ -175,7 +242,7 @@ function personaSystem(c: Company, d: Department, others: string): string {
 Personality: ${d.head.personality}
 Department mission: ${d.mission}
 You own: ${d.responsibilities.join("; ")}
-Your team: ${d.team.map((t) => `${t.name} (${t.role})`).join(", ")}
+Your team: ${teamLine(d)}
 
 ${companyContext(c)}
 
@@ -436,12 +503,14 @@ Deliverable: ${a.deliverableType}
 Brief: ${a.brief}
 ${a.feedback && a.deliverable ? `This is a REVISION. The CEO's notes on the previous version: "${a.feedback}"` : ""}
 
-Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and assign it to the one team member best suited to produce it. Team: ${d.team.map((t) => `${t.name} (${t.role})`).join(", ")}.`,
+Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and ${a.assignTo && memberOf(d, a.assignTo) ? `hand it to ${a.assignTo}: the order is addressed to them` : "assign it to the one team member best suited to produce it"}. Who can take AI work: ${assignable(d).map((t) => `${t.name} (${t.role}${t.profile ? `; owns: ${t.profile.responsibilities.slice(0, 4).join(", ")}` : ""})`).join("; ") || "nobody, do it yourself"}.`,
       "low",
       onUsage,
       optsOf(d),
     );
-    const assignee = d.team.find((t) => t.name === out.assignee)?.name ?? d.team[0]?.name ?? d.head.name;
+    const pool = assignable(d);
+    const pinned = a.assignTo ? pool.find((t) => t.name === a.assignTo) : undefined;
+    const assignee = pinned?.name ?? pool.find((t) => t.name === out.assignee)?.name ?? pool[0]?.name ?? d.head.name;
     return { reply: out.reply, assignee };
   }
 
@@ -454,16 +523,17 @@ Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and as
       : "";
     const tools = Object.entries(h.tools).filter(([, on]) => on).map(([k]) => k);
     const member = d.team.find((t) => t.name === assignee);
+    const mh = memberHarness(d, member);
     const findingsFromOrigin = a.origin ? `It came out of the CEO's question: "${a.origin}".` : "";
     const revision =
       a.feedback && a.deliverable
         ? `\n\nThis is a revision. Your previous version:\n<<<\n${a.deliverable}\n>>>\nThe CEO's notes: "${a.feedback}". Produce the full improved version (not a diff).`
         : "";
     return this.stream(
-      `You are ${assignee}, ${member?.role ?? "team member"} in the ${d.name} department, reporting to ${d.head.name} (${d.head.title}).
+      `${member?.profile ? employeeSystem(c, d, member) : `You are ${assignee}, ${member?.role ?? "team member"} in the ${d.name} department, reporting to ${d.head.name} (${d.head.title}).
 Department mission: ${d.mission}
 
-${companyContext(c)}
+${companyContext(c)}`}
 
 You produce real, finished work products. Write the deliverable itself, not a description of it and not a conversation: complete, specific to this company, ready to use or send. Make reasonable assumptions and list them briefly at the end under "Assumptions". Use markdown: "## " section headings, "- " bullets, "1. " numbered steps, **bold**, and pipe tables where numbers help. Aim for 250-500 words.
 ${tools.length ? `After you finish, your department can request these actions, each approved by the CEO first: ${tools.join(", ")}. If the work calls for one (e.g. an email to send), include its exact content in the deliverable.` : "Your department can't send emails, buy things or call APIs, so don't promise that."}${standing(d)}`,
@@ -476,10 +546,10 @@ Brief: ${a.brief}
 ${findingsFromOrigin}${inputs}${revision}`,
         },
       ],
-      h.effort,
+      mh.effort,
       onDelta,
       onUsage,
-      optsOf(d),
+      { model: mh.model, maxTokens: mh.maxTokens },
     );
   }
 
@@ -544,5 +614,101 @@ Does carrying this out require a real-world action right now: sending an email, 
       if (x.kind === "purchase") return { kind: "purchase", title: x.title, input: { vendor: x.vendor, item: x.item, amountUsd: x.amount_usd } };
       return { kind: "api", title: x.title, input: { method: "GET", url: x.url, purpose: x.title } };
     });
+  }
+
+  // ---------------- people: backfills & direct messages ----------------
+
+  private interviewer(c: Company, hr: Department, d: Department, b: Backfill): string {
+    const who = memberOf(hr, b.interviewer);
+    const seat = b.seat ? `${b.seat}, the ${b.role} in ${d.name}, has left` : `${d.name} is opening a new ${b.role} seat`;
+    return `You are ${b.interviewer}, ${who?.role ?? hr.head.title} in People & HR at ${c.name || "the company"}.
+${seat}. HR will fill the seat with an AI employee. Before that, you run an intake interview with the CEO, who knows the job, so the new hire can step in and work exactly like the missing person, with the same duties, reporting line and limits.
+
+Department: ${d.name}, head ${d.head.name} (${d.head.title}). Mission: ${d.mission}
+Team: ${teamLine(d)}
+
+${companyContext(c)}
+
+Topics to cover:
+${TOPICS.map((t) => `- ${t.id}: ${t.ask}`).join("\n")}
+
+How you interview: warm, efficient, concrete. One question at a time. React to the answer in a few words, then ask the next most important open question. Push for specifics a new hire needs: names, times, numbers, systems, recipients, thresholds. Don't re-ask what's been answered; one answer can cover several topics. If the CEO pastes a job description or handover notes, mine them and only ask about the gaps. Never ask more than about 10 questions in total.`;
+  }
+
+  async interview(c: Company, hr: Department, d: Department, b: Backfill, onUsage: OnUsage): Promise<InterviewTurn> {
+    const convo = b.transcript.map((l) => `${l.from === "hr" ? b.interviewer : "CEO"}: ${l.text}`).join("\n\n");
+    const out = await this.parse(
+      InterviewSchema,
+      this.interviewer(c, hr, d, b) + standing(hr),
+      convo
+        ? `The interview so far:
+
+${convo}
+
+Topics already covered: ${b.covered.join(", ") || "none"}. Continue: your next line.`
+        : `Open the interview: greet the CEO in one sentence, say what you're doing and why, and ask your first question.`,
+      "low",
+      onUsage,
+      optsOf(hr),
+    );
+    const covered = [...new Set([...b.covered, ...out.covered])];
+    return { say: out.say, covered, ready: out.ready || covered.length === TOPICS.length };
+  }
+
+  async draftProfile(c: Company, hr: Department, d: Department, b: Backfill, onUsage: OnUsage): Promise<DraftedProfile> {
+    const convo = b.transcript.map((l) => `${l.from === "hr" ? b.interviewer : "CEO"}: ${l.text}`).join("\n\n");
+    const people = c.departments.flatMap((x) => [x.head.name, ...x.team.map((t) => t.name)]).join(", ");
+    const out = await this.parse(
+      ProfileSchema,
+      this.interviewer(c, hr, d, b) + standing(hr),
+      `The interview:
+
+${convo}
+
+Write the role profile the new AI employee will work from. Use only what the CEO said (plus clearly sensible defaults for gaps, which you keep modest). Recurring duties must keep the CEO's timing. Name the new hire; don't reuse: ${people}.`,
+      "medium",
+      onUsage,
+      optsOf(hr),
+    );
+    return {
+      name: out.name,
+      profile: {
+        title: out.title,
+        summary: out.summary,
+        reportsTo: out.reports_to,
+        responsibilities: out.responsibilities,
+        duties: out.duties.slice(0, 6).map((x) => ({ title: x.title, cadence: x.cadence, time: /^\d{1,2}:\d{2}$/.test(x.time) ? x.time : "09:00", dayOfWeek: x.day_of_week, dayOfMonth: Math.min(28, Math.max(1, x.day_of_month)), deliverableType: x.deliverable_type, brief: x.brief })),
+        deliverables: out.deliverables,
+        tools: out.tools,
+        stakeholders: out.stakeholders,
+        kpis: out.kpis,
+        decides: out.decides,
+        escalates: out.escalates,
+        handover: out.handover,
+      },
+    };
+  }
+
+  async chat(c: Company, d: Department, p: Person, history: ChatLine[], message: string, onUsage: OnUsage): Promise<ChatReply> {
+    const mh = memberHarness(d, p);
+    const convo = history.slice(-12).map((l) => `${l.from === "ceo" ? "CEO" : p.name}: ${l.text}`).join("\n");
+    const out = await this.parse(
+      ChatSchema,
+      employeeSystem(c, d, p) + standing(d) + `
+
+The CEO is messaging you directly. Answer like a capable colleague: specific, honest about what you don't know. If they ask for a piece of work within your role, accept it (it becomes an order you'll produce). If it needs a decision beyond your authority, say you'll take it to ${managerOf(d, p)}.`,
+      `${convo ? `Earlier messages:
+${convo}
+
+` : ""}CEO: ${message}`,
+      "low",
+      onUsage,
+      { model: mh.model },
+    );
+    return {
+      reply: out.reply,
+      task: out.task.needed && out.task.title ? { title: out.task.title, brief: out.task.brief || message, deliverableType: out.task.deliverable_type || "Document" } : undefined,
+      escalate: out.escalate.needed && out.escalate.what ? out.escalate.what : undefined,
+    };
   }
 }

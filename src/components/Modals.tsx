@@ -5,6 +5,7 @@ import { DeliverableViewer } from "./Actions";
 import { HarnessEditor } from "./Harness";
 import { HireModal } from "./Hiring";
 import { Office } from "./Office";
+import { BackfillModal, PersonModal } from "./People";
 import { api } from "../game/api";
 import { getState, setState, toast, useStore } from "../game/store";
 
@@ -71,6 +72,8 @@ export function Modals() {
   if (modal === "deliverable") return <DeliverableViewer />;
   if (modal === "harness") return <HarnessEditor />;
   if (modal === "office") return <Office />;
+  if (modal === "backfill") return <BackfillModal />;
+  if (modal === "person") return <PersonModal />;
   return null;
 }
 

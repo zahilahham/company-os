@@ -726,3 +726,14 @@ input:disabled { opacity: .5; }
 @media (max-width: 640px) {
   .agent-form { grid-template-columns: 1fr; }
 }
+
+/* ---- camera: zoom into a department ---- */
+.world-wrap { display: block; }
+.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; transition: transform .65s cubic-bezier(.2,.8,.2,1); }
+.world.zoomed .room:not(.selected), .world.zoomed .corridor { opacity: .25; transition: opacity .5s; }
+.world .room, .world .corridor { transition: opacity .5s; }
+.world.zoomed .room.selected { box-shadow: 0 0 0 2px var(--c), 0 0 40px color-mix(in srgb, var(--c) 35%, transparent); }
+.roleplate { display: none; position: absolute; top: 63px; width: 70px; text-align: center; font-size: 6px; line-height: 1.15; color: var(--muted); }
+.world.zoomed .room.selected .roleplate { display: block; }
+.world.zoomed .room.selected .nameplate { color: var(--text); font-weight: 600; }
+.back-campus { position: absolute; top: 14px; right: 14px; z-index: 30; }

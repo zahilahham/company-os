@@ -8,17 +8,29 @@ import { startBackfill } from "../components/People";
 function useFitScale(w: number, h: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
+  const [box, setBox] = useState({ w: 0, h: 0 });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
+      setBox({ w: r.width, h: r.height });
       setScale(Math.min(1.25, Math.min((r.width - 24) / w, (r.height - 24) / h)));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [w, h]);
-  return { ref, scale };
+  return { ref, scale, box };
+}
+
+/** Camera: fit the whole campus, or zoom into one room (leaving room on the left for the department panel). */
+function camera(box: { w: number; h: number }, campus: { width: number; height: number }, scale: number, room: RoomBox | undefined) {
+  if (!room || !box.w) return { x: (box.w - campus.width * scale) / 2, y: (box.h - campus.height * scale) / 2, s: scale };
+  const inset = box.w > 900 ? 360 : 0; // the inspector panel is 330px wide at 14px from the left
+  const aw = box.w - inset;
+  const ah = box.h;
+  const s = Math.min(3.2, (aw - 48) / room.w, (ah - 48) / room.h);
+  return { x: inset + (aw - room.w * s) / 2 - room.x * s, y: (ah - room.h * s) / 2 - room.y * s, s };
 }
 
 /** Text a bubble should show: the tail of what's been typed so far. */
@@ -140,6 +152,7 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
                 </div>
               )}
               {working?.assignee !== t.name && <div className="nameplate">{t.status === "vacant" ? "VACANT" : t.name.split(" ")[0]}</div>}
+              {working?.assignee !== t.name && <div className="roleplate">{t.status === "vacant" ? `was ${t.name}` : t.role}</div>}
             </div>
           ))}
           {d!.team.length > 4 && (
@@ -174,7 +187,16 @@ export function World() {
   const missions = useStore((s) => s.missions);
   const brand = useStore((s) => s.brand);
   const carrying = useStore((s) => s.carrying);
-  const { ref, scale } = useFitScale(campus.width, campus.height);
+  const { ref, scale, box } = useFitScale(campus.width, campus.height);
+  const selected = useStore((s) => s.selected);
+  const zoomRoom = campus.rooms.find((r) => r.dept && r.dept.id === selected);
+  const cam = camera(box, campus, scale, zoomRoom);
+  useEffect(() => {
+    if (!selected) return;
+    const k = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector(".modal-bg") && setState({ selected: null });
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [selected]);
 
   const items = useMemo(() => {
     const byId = new Map(missions.flatMap((m) => m.items).map((i) => [i.msgId, i]));
@@ -189,8 +211,13 @@ export function World() {
   const relayRoom = campus.rooms.find((r) => r.key === relay.room);
 
   return (
-    <div className="world-wrap" ref={ref}>
-      <div className="world" style={{ width: campus.width, height: campus.height, transform: `scale(${scale})` }}>
+    <div className={`world-wrap ${zoomRoom ? "zoomed" : ""}`} ref={ref} onClick={(e) => zoomRoom && e.target === e.currentTarget && setState({ selected: null })}>
+      {zoomRoom && (
+        <button className="btn small back-campus" onClick={() => setState({ selected: null })} title="Esc">
+          ← Back to campus
+        </button>
+      )}
+      <div className={`world ${zoomRoom ? "zoomed" : ""}`} style={{ width: campus.width, height: campus.height, transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`, visibility: box.w ? "visible" : "hidden" }}>
         <div className="corridor" style={{ top: campus.corridorY - 48, height: 96 }}>
           <div className="carpet" />
         </div>

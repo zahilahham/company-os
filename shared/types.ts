@@ -21,6 +21,12 @@ export interface Person {
   onboarding?: { item: string; done: boolean }[];
   /** Direct messages between the CEO and this person (last 30). */
   chat?: ChatLine[];
+  /** Work email. Emails this agent drafts are sent from it (sandbox). */
+  email?: string;
+  /** Avatar: an image data URL (resized to 96px in the browser) or an emoji. */
+  avatar?: string;
+  /** What this specialized agent is for: their expertise and how they work. Goes into their prompt. */
+  focus?: string;
 }
 
 export interface ChatLine {

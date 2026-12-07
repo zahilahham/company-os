@@ -63,8 +63,8 @@ export const api = {
   setSeniority: (deptId: string, seniority: Seniority) => send<Department>("PUT", `/api/departments/${deptId}/seniority`, { seniority }),
 
   // ---- people ----
-  addPerson: (deptId: string, p: { name: string; role: string; kind: "human" | "ai"; reportsTo?: string }) => send<Department>("POST", `/api/departments/${deptId}/people`, p),
-  patchPerson: (deptId: string, name: string, patch: { status?: "vacant"; kind?: "human" | "ai"; reportsTo?: string; role?: string; onboardingIndex?: number }) =>
+  addPerson: (deptId: string, p: { name: string; role: string; kind: "human" | "ai"; reportsTo?: string; email?: string; avatar?: string; focus?: string; seniority?: string }) => send<Department>("POST", `/api/departments/${deptId}/people`, p),
+  patchPerson: (deptId: string, name: string, patch: { status?: "vacant"; kind?: "human" | "ai"; reportsTo?: string; role?: string; onboardingIndex?: number; email?: string; avatar?: string; focus?: string; seniority?: string }) =>
     send<Department>("PATCH", `/api/departments/${deptId}/people/${encodeURIComponent(name)}`, patch),
   removePerson: (deptId: string, name: string) => send<Department>("DELETE", `/api/departments/${deptId}/people/${encodeURIComponent(name)}`),
   chat: (deptId: string, name: string, message: string) => send<{ dept: Department; action?: Action }>("POST", `/api/departments/${deptId}/people/${encodeURIComponent(name)}/chat`, { message }),

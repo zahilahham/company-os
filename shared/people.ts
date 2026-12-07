@@ -118,3 +118,27 @@ export function sanitizeProfile(raw: unknown, base: RoleProfile): RoleProfile {
     handover: arr(r.handover, base.handover),
   };
 }
+
+/** Seats per department (desks on the floor show the first 4). */
+export const MAX_SEATS = 6;
+
+export function cleanEmail(v: unknown): string | undefined | null {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toLowerCase().slice(0, 120);
+  if (!s) return "";
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : null;
+}
+
+/** An image data URL up to ~90 KB, or a short emoji/text mark. null = invalid. */
+export function cleanAvatar(v: unknown): string | undefined | null {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  if (!s) return "";
+  if (s.startsWith("data:image/")) return s.length <= 120_000 && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : null;
+  return [...s].length <= 4 ? s : null;
+}
+
+/** Who this agent is, in one line, for prompts. */
+export function agentLine(p: Person): string {
+  return `${p.name} (${p.role}${p.focus ? `; specialist in: ${p.focus.slice(0, 160)}` : ""})`;
+}

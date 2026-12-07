@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
 import type { Action, ActionStatus, AskRequest, Backfill, Cadence, Company, Department, Harness, Hire, MissionEvent, Person, Policy, QaResult, RunRequest, Schedule, Seniority, ServerInfo, Speaker, ToolCall } from "../shared/types";
+import { cleanAvatar, cleanEmail, MAX_SEATS } from "../shared/people";
 import { assignable, emptyProfile, isHuman, isVacant, managerOf, memberHarness, memberOf, MUST_COVER, ONBOARDING, sanitizeProfile } from "../shared/people";
 import type { Engine, Finding, Line, OnUsage, ProposedAction, Upstream, Usage } from "./engine";
 import { costUsd, DEFAULT_HARNESS, fmtUsd, harnessForSeniority, harnessOf, modelInfo, sanitizeHarness, seniorityOf, SENIORITY } from "../shared/harness";
@@ -818,6 +819,8 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       if (auto.length) {
         await say(head, relay, instant(`I also ran ${auto.map((t) => t.title.charAt(0).toLowerCase() + t.title.slice(1)).join(" and ")} (pre-approved by policy, sandbox) and attached the result.`));
       }
+      // Emails go out from the agent who did the work, when they have an address.
+      if (member?.email) for (const t of calls) if (t.kind === "email") t.input.from = member.email;
       a.toolCalls = [...(a.toolCalls ?? []), ...calls];
       const pending = calls.filter((t) => t.status === "needs_approval");
       const blockedCalls = calls.filter((t) => t.status === "blocked");
@@ -1046,15 +1049,32 @@ app.post("/api/departments/:id/people", (req, res) => {
   const name = String(req.body?.name ?? "").trim().slice(0, 60);
   const role = String(req.body?.role ?? "").trim().slice(0, 60);
   if (!name || !role) return res.status(400).json({ error: "Name and role are required." });
-  if (d.team.length >= 4) return res.status(400).json({ error: "A department has 4 seats max in this POC." });
+  if (d.team.length >= MAX_SEATS) return res.status(400).json({ error: `A department has ${MAX_SEATS} seats max in this POC.` });
   if (everyone(c).includes(name.toLowerCase())) return res.status(400).json({ error: `${name} already works here.` });
   const p: Person = { name, role, kind: req.body?.kind === "human" ? "human" : "ai", status: "active", reportsTo: String(req.body?.reportsTo ?? "").trim().slice(0, 60) || undefined, hiredAt: new Date().toISOString() };
+  const bad = applyAgentFields(c, p, req.body ?? {});
+  if (bad) return res.status(400).json({ error: bad });
   d.team.push(p);
-  audit({ actor: "CEO", kind: "people", text: `Added ${name} (${role}, ${p.kind === "human" ? "human" : "AI"}) to ${d.name}.`, deptId: d.id });
+  audit({ actor: "CEO", kind: "people", text: `Added ${name} (${role}, ${p.kind === "human" ? "human" : "AI"}${p.email ? `, ${p.email}` : ""}) to ${d.name}.`, deptId: d.id });
   save();
   changed();
   res.json(d);
 });
+
+/** Email, avatar, specialty and seniority of an agent. Returns an error message, or "" when fine. */
+function applyAgentFields(c: Company, p: Person, body: Record<string, unknown>): string {
+  const email = cleanEmail(body.email);
+  if (email === null) return "That email address doesn't look right.";
+  if (email && c.departments.some((x) => x.team.some((t) => t !== p && t.email === email))) return `${email} is already used by someone else.`;
+  const avatar = cleanAvatar(body.avatar);
+  if (avatar === null) return "The avatar must be a PNG/JPEG/WebP image under ~90 KB, or an emoji.";
+  if (email !== undefined) p.email = email || undefined;
+  if (avatar !== undefined) p.avatar = avatar || undefined;
+  if (typeof body.focus === "string") p.focus = body.focus.trim().slice(0, 1500) || undefined;
+  if (typeof body.seniority === "string" && SENIORITY.some((s) => s.level === body.seniority)) p.seniority = body.seniority as Seniority;
+  if (body.seniority === "") p.seniority = undefined;
+  return "";
+}
 
 /** Change a seat: mark the person as left (vacant), human/AI, reporting line, onboarding checklist. */
 app.patch("/api/departments/:id/people/:name", (req, res) => {
@@ -1071,6 +1091,9 @@ app.patch("/api/departments/:id/people/:name", (req, res) => {
   if (body.kind === "human" || body.kind === "ai") p.kind = body.kind;
   if (typeof body.reportsTo === "string") p.reportsTo = body.reportsTo.trim().slice(0, 60) || undefined;
   if (typeof body.role === "string" && body.role.trim()) p.role = body.role.trim().slice(0, 60);
+  const bad = applyAgentFields(getCompany(), p, body);
+  if (bad) return res.status(400).json({ error: bad });
+  if (["email", "avatar", "focus", "seniority", "role"].some((k) => k in body)) audit({ actor: "CEO", kind: "people", text: `Updated ${p.name}'s profile (${["role", "email", "avatar", "focus", "seniority"].filter((k) => k in body).join(", ")}).`, deptId: d.id });
   if (Number.isInteger(body.onboardingIndex) && p.onboarding?.[body.onboardingIndex]) {
     const item = p.onboarding[body.onboardingIndex];
     item.done = !item.done;

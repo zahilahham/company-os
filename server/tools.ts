@@ -65,7 +65,7 @@ export async function execute(call: ToolCall, d: Department): Promise<ToolCall> 
 
 async function sendEmail(call: ToolCall): Promise<string> {
   await new Promise((r) => setTimeout(r, 300));
-  return `Delivered to the sandbox outbox for ${call.input.to}. (Sandbox: no real email was sent.)`;
+  return `Delivered to the sandbox outbox for ${call.input.to}${call.input.from ? ` from ${call.input.from}` : ""}. (Sandbox: no real email was sent.)`;
 }
 
 async function buy(call: ToolCall, d: Department): Promise<string> {

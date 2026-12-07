@@ -6,6 +6,8 @@ import { CADENCES } from "../../shared/ops";
 import { headcount, isBackfill, isHuman, isVacant, managerOf, MUST_COVER, TOPICS } from "../../shared/people";
 import { api } from "../game/api";
 import { Bot } from "../game/Bot";
+import { Avatar, openAgentEditor } from "./Agents";
+import { MAX_SEATS } from "../../shared/people";
 import { runAction, scheduleNext } from "../game/director";
 import { getState, setState, toast, useStore } from "../game/store";
 
@@ -48,18 +50,6 @@ function Badge({ p }: { p: Person }) {
 
 export function TeamList({ dept }: { dept: Department }) {
   const backfills = useStore((s) => s.company?.backfills ?? []);
-  const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ name: "", role: "", kind: "human" as "human" | "ai" });
-  const add = async () => {
-    try {
-      await api.addPerson(dept.id, form);
-      await reload();
-      setAdding(false);
-      setForm({ name: "", role: "", kind: "human" });
-    } catch (e) {
-      err(e);
-    }
-  };
   return (
     <>
       <ul className="people-list">
@@ -68,6 +58,7 @@ export function TeamList({ dept }: { dept: Department }) {
           const mgr = managerOf(dept, p);
           return (
             <li key={p.name} className={isVacant(p) ? "vacant" : ""}>
+              {!isVacant(p) && <span className="list-avatar"><Avatar p={p} color={dept.color} size={22} /></span>}
               <button className="linkish person-btn" disabled={isVacant(p)} onClick={() => openPerson(dept.id, p.name)} title={isVacant(p) ? "" : "Open card"}>
                 <b>{isVacant(p) ? p.role : p.name}</b>
                 <span className="muted small"> · {isVacant(p) ? `was ${p.name}` : p.role}{mgr !== dept.head.name ? ` · → ${mgr}` : ""}</span>
@@ -80,20 +71,8 @@ export function TeamList({ dept }: { dept: Department }) {
           );
         })}
       </ul>
-      {adding ? (
-        <div className="add-person">
-          <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <input placeholder="Role, e.g. Payroll Officer" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} />
-          <div className="seg">
-            {(["human", "ai"] as const).map((k) => (
-              <button key={k} className={form.kind === k ? "on" : ""} onClick={() => setForm({ ...form, kind: k })}>{k === "human" ? "👤 Human" : "🤖 AI"}</button>
-            ))}
-          </div>
-          <button className="btn small primary" disabled={!form.name.trim() || !form.role.trim()} onClick={add}>Add</button>
-          <button className="btn small ghost" onClick={() => setAdding(false)}>Cancel</button>
-        </div>
-      ) : (
-        dept.team.length < 4 && <button className="btn small ghost" onClick={() => setAdding(true)}>＋ Add person</button>
+      {dept.team.length < MAX_SEATS && (
+        <button className="btn small ghost" onClick={() => openAgentEditor(dept.id)} title="Tip: right-click the department on the floor">＋ Add agent</button>
       )}
     </>
   );
@@ -417,10 +396,11 @@ export function PersonModal() {
       <div className="modal person-modal" style={{ ["--c" as string]: dept.color }}>
         <div className="office-head">
           <div className="person-head">
-            <Bot color={dept.color} variant="staff" size={40} facing={1} />
+            <Avatar p={p} color={dept.color} size={48} />
             <div>
               <div className="pixel">{p.name.toUpperCase()}</div>
               <div className="muted">{p.role} · {dept.emoji} {dept.name} · reports to <b>{mgr}</b></div>
+              {p.email && <div className="small"><a href={`mailto:${p.email}`}>✉ {p.email}</a></div>}
               <div className="person-tags">
                 <Badge p={p} />
                 {p.seniority && <span className="pbadge">{seniorityOf(p.seniority).label} · {modelInfo(seniorityOf(p.seniority).model)?.label}</span>}
@@ -429,8 +409,12 @@ export function PersonModal() {
               </div>
             </div>
           </div>
-          <button className="x" onClick={close}>✕</button>
+          <div className="person-head-actions">
+            {!isVacant(p) && <button className="btn small" onClick={() => openAgentEditor(dept.id, p.name)}>✏️ Edit</button>}
+            <button className="x" onClick={close}>✕</button>
+          </div>
         </div>
+        {p.focus && <div className="focus-note"><b>Specialty:</b> {p.focus}</div>}
 
         <div className="person-grid">
           <div className="person-info">

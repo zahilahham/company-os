@@ -63,6 +63,14 @@ Full walkthrough and demo script: [docs/POC.md](docs/POC.md).
 - **Onboard:** the AI hire takes the desk. Their duties become standing orders they own, and they write a first-week plan that their head reviews.
 - **Engaged:** orders can be addressed to them, and you can message them directly. Requests become their orders; out-of-authority asks are escalated to their manager. Their card shows the onboarding checklist, profile, work, first-time-right rate and cost. CEO office → 👥 People shows the org chart.
 
+## Specialized agents (right-click a department)
+
+Right-click a department on the floor → **＋ Add agent**: name, specialty/role, **email**, **avatar** (upload a photo, cropped and shrunk to 96px in the browser, or pick an emoji), what they specialize in, and seniority (= model). Right-click an agent's desk → **Edit** to change it later (also ✏️ Edit on their card). Up to 6 seats per department; the floor shows 4 desks and a +N badge.
+
+- The head routes orders in an agent's specialty to them, and their specialty goes into their prompt.
+- Emails they draft go out **from their address** (still sandboxed, still approval-gated).
+- Avatars show on their desk, in the team list and on their card.
+
 ## Parallel work
 
 Everything ready in the queue goes out together: Zippy hands each order to its department, the departments produce **at the same time** (one order per department, up to 4 at once), then Zippy collects sign-offs and reports once. Orders split on `;` or new lines are independent (parallel); `then` makes the next part wait for the previous one.

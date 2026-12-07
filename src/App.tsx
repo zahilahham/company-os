@@ -4,6 +4,7 @@ import { Hud } from "./components/Hud";
 import { BgBanner } from "./components/Office";
 import { Inspector } from "./components/Inspector";
 import { Modals } from "./components/Modals";
+import { DeptMenu } from "./components/Agents";
 import { Transcript } from "./components/Transcript";
 import { api } from "./game/api";
 import { connectLive } from "./game/live";
@@ -38,6 +39,7 @@ export function App() {
         <Transcript />
       </main>
       <Modals />
+      <DeptMenu />
       {toast && <div className="toast">{toast}</div>}
       {brand.showPoweredBy && brand.productName !== "CompanyOS" && <div className="powered">Powered by CompanyOS</div>}
     </div>

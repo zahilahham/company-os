@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Avatar } from "../components/Agents";
 import { Bot } from "./Bot";
 import type { RoomBox } from "./layout";
 import { setState, speakerKey, useStore, type ChatItem } from "./store";
@@ -91,6 +92,11 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
       className={`room ${room.kind} ${active ? "active" : ""} ${selected ? "selected" : ""} ${fresh ? "fresh" : ""} row-${room.row}`}
       style={{ left: room.x, top: room.y, width: room.w, height: room.h, ["--c" as string]: color }}
       onClick={() => d && setState({ selected: d.id })}
+      onContextMenu={(e) => {
+        if (!d) return;
+        e.preventDefault();
+        setState({ ctxMenu: { deptId: d.id, x: e.clientX, y: e.clientY } });
+      }}
     >
       <div className="floor" />
       <div className={`door ${room.row}`} />
@@ -116,6 +122,7 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
               style={{ left: 22 + i * (d!.team.length > 3 ? 62 : 86), top: room.row === "top" ? 46 : 108 }}
               title={t.status === "vacant" ? `Vacant: ${t.role} (was ${t.name}). Click to backfill with AI.` : `${t.name} — ${t.role}${t.kind === "human" ? " (human)" : t.profile ? " (AI hire)" : ""}`}
               onClick={t.status === "vacant" ? (e) => { e.stopPropagation(); void startBackfill(d!.id, t.name); } : undefined}
+              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setState({ ctxMenu: { deptId: d!.id, person: t.name, x: e.clientX, y: e.clientY } }); }}
             >
               {working?.assignee === t.name && (
                 <div className="work-pop">
@@ -128,13 +135,18 @@ function Room({ room, items, talkingKey }: { room: RoomBox; items: Map<string, C
                 <div className="empty-chair">🪑</div>
               ) : (
                 <div className="staff" style={{ animationDelay: `${i * 0.7}s` }}>
-                  <Bot color={t.kind === "human" ? "#c9b48a" : d!.color} variant="staff" size={26} facing={1} />
+                  <Avatar p={t} color={d!.color} size={26} />
                   {(t.kind === "human" || t.profile) && <span className="seat-tag">{t.kind === "human" ? "👤" : "✨"}</span>}
                 </div>
               )}
               {working?.assignee !== t.name && <div className="nameplate">{t.status === "vacant" ? "VACANT" : t.name.split(" ")[0]}</div>}
             </div>
           ))}
+          {d!.team.length > 4 && (
+            <div className="more-seats" style={{ top: room.row === "top" ? 30 : 92 }} title={d!.team.slice(4).map((t) => `${t.name} — ${t.role}`).join("\n")}>
+              +{d!.team.length - 4}
+            </div>
+          )}
           <div className="plant" style={{ right: 10, top: room.row === "top" ? 140 : 40 }}>🌿</div>
         </>
       )}

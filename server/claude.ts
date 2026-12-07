@@ -3,6 +3,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { Action, Backfill, ChatLine, Company, Department, Effort, InterviewTopic, Person } from "../shared/types";
 import { harnessOf } from "../shared/harness";
+import { agentLine } from "../shared/people";
 import { assignable, isHuman, isVacant, managerOf, memberHarness, memberOf, profileText, TOPICS } from "../shared/people";
 import { getBrand } from "./brand";
 import type { Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
@@ -205,7 +206,7 @@ const ChatSchema = z.object({
 
 function teamLine(d: Department): string {
   return d.team
-    .map((t) => `${t.name} (${t.role}${isVacant(t) ? ", seat vacant" : isHuman(t) ? ", human colleague, not an AI agent" : ""}${t.profile ? ", AI hire with a role profile" : ""})`)
+    .map((t) => `${t.name} (${t.role}${isVacant(t) ? ", seat vacant" : isHuman(t) ? ", human colleague, not an AI agent" : ""}${t.profile ? ", AI hire with a role profile" : ""}${t.focus && !isVacant(t) ? `, specialist in ${t.focus.slice(0, 120)}` : ""})`)
     .join(", ");
 }
 
@@ -215,6 +216,8 @@ function employeeSystem(c: Company, d: Department, p: Person): string {
 ${p.replaced ? `You took over this seat from ${p.replaced}, who left. Everything you know about the job comes from your role profile below, written by HR after interviewing your manager.` : ""}
 
 ${p.profile ? profileText(p.profile) : ""}
+${p.focus ? `Your specialty (set by the CEO): ${p.focus}` : ""}
+${p.email ? `Your work email is ${p.email}; sign emails you draft with your name and this address.` : ""}
 
 ${companyContext(c)}
 
@@ -503,7 +506,7 @@ Deliverable: ${a.deliverableType}
 Brief: ${a.brief}
 ${a.feedback && a.deliverable ? `This is a REVISION. The CEO's notes on the previous version: "${a.feedback}"` : ""}
 
-Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and ${a.assignTo && memberOf(d, a.assignTo) ? `hand it to ${a.assignTo}: the order is addressed to them` : "assign it to the one team member best suited to produce it"}. Who can take AI work: ${assignable(d).map((t) => `${t.name} (${t.role}${t.profile ? `; owns: ${t.profile.responsibilities.slice(0, 4).join(", ")}` : ""})`).join("; ") || "nobody, do it yourself"}.`,
+Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and ${a.assignTo && memberOf(d, a.assignTo) ? `hand it to ${a.assignTo}: the order is addressed to them` : "assign it to the one team member best suited to produce it"}. Who can take AI work (pick the specialist whose area fits best): ${assignable(d).map((t) => t.profile ? `${t.name} (${t.role}; owns: ${t.profile.responsibilities.slice(0, 4).join(", ")})` : agentLine(t)).join("; ") || "nobody, do it yourself"}.`,
       "low",
       onUsage,
       optsOf(d),
@@ -530,7 +533,7 @@ Acknowledge it out loud in 1-3 sentences (in character, to ${courier()}), and ${
         ? `\n\nThis is a revision. Your previous version:\n<<<\n${a.deliverable}\n>>>\nThe CEO's notes: "${a.feedback}". Produce the full improved version (not a diff).`
         : "";
     return this.stream(
-      `${member?.profile ? employeeSystem(c, d, member) : `You are ${assignee}, ${member?.role ?? "team member"} in the ${d.name} department, reporting to ${d.head.name} (${d.head.title}).
+      `${member?.profile || member?.focus || member?.email ? employeeSystem(c, d, member) : `You are ${assignee}, ${member?.role ?? "team member"} in the ${d.name} department, reporting to ${d.head.name} (${d.head.title}).
 Department mission: ${d.mission}
 
 ${companyContext(c)}`}

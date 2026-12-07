@@ -278,10 +278,17 @@ export class DemoEngine implements Engine {
     await sleep(500);
     const pool = assignable(d);
     const pinned = a.assignTo ? pool.find((t) => t.name === a.assignTo) : undefined;
-    const who = pinned ?? pool[a.revisions % Math.max(1, pool.length)] ?? { name: d.head.name, role: d.head.title };
+    const words = (s: string) => new Set(s.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+    const want = words(`${a.title} ${a.brief} ${a.deliverableType}`);
+    const fit = (t: (typeof pool)[number]) => [...words(`${t.role} ${t.focus ?? ""}`)].filter((w) => want.has(w) || [...want].some((x) => x.startsWith(w.slice(0, 5)))).length;
+    const best = pool.filter((t) => t.focus).sort((x, y) => fit(y) - fit(x))[0];
+    const specialist = !pinned && best && fit(best) > 0 ? best : undefined;
+    const who = pinned ?? specialist ?? pool[a.revisions % Math.max(1, pool.length)] ?? { name: d.head.name, role: d.head.title };
     const rev = a.feedback && a.deliverable ? " Revision notes received — we'll fix it." : "";
     const reply = who.name === d.head.name
       ? `On it.${rev} Nobody on my team is free for AI work, so I'll do this one myself.`
+      : specialist
+        ? `On it.${rev} ${who.name.split(" ")[0]}, this is right in your specialty (${who.role}): "${a.title}".`
       : pinned?.profile
         ? `On it.${rev} This is ${who.name.split(" ")[0]}'s area per their role profile. ${who.name.split(" ")[0]}, over to you: "${a.title}".`
         : `On it.${rev} ${who.name.split(" ")[0]}, this one's yours — ${a.deliverableType.toLowerCase()} for "${a.title}". Keep it tight and practical.`;

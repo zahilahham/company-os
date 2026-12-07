@@ -54,7 +54,11 @@ export interface State {
   speed: 1 | 2 | 3;
   depth: Depth;
   selected: string | null; // inspected department id
-  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office" | "backfill" | "person";
+  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office" | "backfill" | "person" | "agent";
+  /** Agent being added (no name) or edited. */
+  agentEdit: { deptId: string; name?: string } | null;
+  /** Right-click menu on a department or desk. */
+  ctxMenu: { deptId: string; person?: string; x: number; y: number } | null;
   /** Backfill shown in the HR interview modal. */
   backfillId: string | null;
   /** Team member shown in the person card. */
@@ -106,6 +110,8 @@ let state: State = {
   scheduleFor: null,
   backfillId: null,
   person: null,
+  agentEdit: null,
+  ctxMenu: null,
   bg: null,
   viewing: null,
   harnessFor: null,

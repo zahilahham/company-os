@@ -6,6 +6,7 @@ import { HarnessEditor } from "./Harness";
 import { HireModal } from "./Hiring";
 import { Office } from "./Office";
 import { BackfillModal, PersonModal } from "./People";
+import { AgentModal } from "./Agents";
 import { api } from "../game/api";
 import { getState, setState, toast, useStore } from "../game/store";
 
@@ -74,6 +75,7 @@ export function Modals() {
   if (modal === "office") return <Office />;
   if (modal === "backfill") return <BackfillModal />;
   if (modal === "person") return <PersonModal />;
+  if (modal === "agent") return <AgentModal />;
   return null;
 }
 

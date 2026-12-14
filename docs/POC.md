@@ -1,76 +1,120 @@
-# POC: AI backfill, an AI employee that steps into a missing person's seat
+# POC: AI agents that work and communicate like your team
 
-## The idea in one line
+Built for a pitch to an **outsourcing (BPO) company**: their business is people who handle a client's emails, chats and back-office work under the client's SOPs, measured by QA and SLAs. This POC shows AI agents that slot into exactly that operating model. They get the same setup a new human agent gets, are measured with the same scorecard, and earn autonomy the same way.
 
-When a team is down a person, HR interviews the manager about the job, writes a role profile, and puts an AI employee in the empty seat. The hire works under that profile: the same duties on the same schedule, the same reporting line, and the same limits.
+## The honest answer to "will it behave exactly like a human?"
 
-Sintra gives you fixed helpers. Polsia runs things for you without asking. Neither replaces a specific person who left with someone who knows that person's job. This POC does.
+No AI behaves *exactly* like a person, and a pitch that promises that will lose the room the first time it slips. What the POC proves instead is the claim an outsourcer can actually sell:
 
-## What the POC shows (all working in demo mode today)
+> **The agent works under the same SOPs, hours, SLAs, QA scorecard and supervision as your human agents. You only let it act alone once its numbers say it performs like one, and every reply is auditable.**
 
-| Step | What happens | Where |
+It is open about being an AI. That's a feature, not a weakness: clients and regulators increasingly require it (e.g. the EU AI Act's transparency rules for systems that talk to people). The system **refuses to send** any reply that tells a contact they are talking to a person, even if a supervisor typed it.
+
+## What a new human agent gets, and what the AI agent gets
+
+| A new human agent gets… | The AI agent in this POC gets… | Where |
 |---|---|---|
-| 1. Someone leaves | Open the department → click the person → **🚪 Mark as left**. The desk on the floor shows **VACANT**, the inbox says "People & HR is down one", and it's logged in the audit log. | Inspector, floor, inbox |
-| 2. HR interview | Click **Backfill with AI** (or the vacant desk). An HR team member interviews you one question at a time: what the role is for, who it reports to, recurring duties with timing, outputs and recipients, tools, who they work with, what good looks like, what they decide vs escalate, and handover. You can paste a JD or handover notes instead. A checklist shows coverage; 4 topics are required. | Backfill modal |
-| 3. Role profile | HR drafts the profile. You can edit everything: name, title, reporting line, **seniority (= model and cost)**, and each duty with its schedule. | Backfill modal, step 2 |
-| 4. Onboard | The AI employee takes the old desk (✨). Recurring duties become **standing orders owned by them**. They immediately write a **first-week plan** to show they understood the job. Their head reviews it against the brief and sends it back once if it falls short. | Floor, Actions, Standing orders |
-| 5. Fully engaged | They get orders addressed to them (the head hands them over). You can **message them directly**: work requests become their orders, and anything outside their authority is **escalated to their manager** (inbox + audit). Their card shows the onboarding checklist, role profile, deliverables, first-time-right rate and AI cost. | Person card, inbox |
-| 6. Org view | CEO office → **👥 People**: heads, AI members, humans, AI backfills, open seats, backfills in progress, recent escalations, and an org chart that follows reporting lines. | CEO office |
+| A name, email, signature, photo | Name, **work email**, **signature**, **avatar**; emails go out from their address | Right-click a department → Add agent |
+| A role and a specialty | Role + "what they specialize in"; the head routes matching work to them | Agent form |
+| The client's SOPs and FAQs | A **playbook**. The agent answers from it and nothing else; if it isn't covered, it says it will check and when | Agent form → Workplace & communication |
+| A shift and a response-time target | **Working hours, time zone, first-response SLA**. Outside hours, replies wait for the next shift | Agent form; card shows 🟢 at work / 🌙 off hours |
+| A tone of voice and languages | **Tone** and **languages**; replies in the contact's language when supported | Agent form |
+| A supervisor and an escalation path | Reports to a manager; refunds, discounts, legal, cancellations, data requests are **escalated** with a holding reply to the contact | Inbox 🙋, audit log |
+| QA scoring by a QA team | A **QA scorecard on every reply**: greeting by name, acknowledges the request, clear next step, no unauthorised commitments, length, signature, AI disclosure, honest when asked if human | Each message shows QA and what it missed |
+| Coaching from their team lead | **Corrections**: when a supervisor edits a draft, the edit is stored and fed back. The next replies use the corrected wording (shown as 🧠 "applied earlier correction") | Conversation view |
+| Probation before working alone | A **trust ladder**: Shadow (every reply approved) → Assisted (routine replies go out, sensitive ones wait) → Autonomous (only escalations wait), with promotion advice from the numbers | Person card → Conversations |
+| A performance review | **Approved-unedited rate, QA average, SLA met, escalations, first-response time** per agent | Person card |
 
-Humans can be modelled too: **＋ Add person → 👤 Human**. Humans show in the org chart but never get AI work.
+All of this sits on top of what was already there: departments, standing orders (recurring duties at set times), budgets per team, approval gates for email and purchases, and a full audit log.
 
-## 10-minute demo script
+## 10-minute demo script (outsourcing version)
 
-1. Reset the company, call it e.g. *Nimbus Hotels, 3 boutique hotels in Dubai*.
-2. Open **People & HR**, click **Lina Farah** → **Mark as left**. Point out the vacant desk and the inbox alert.
-3. Click **Backfill with AI**. Answer as the manager:
-   - *Role:* "She runs people operations: payroll inputs, leave tracking, records and contracts for all 3 hotels."
-   - *Reports to:* "Grace Mensah."
-   - *Duties:* "Every day at 9am she checks new leave requests and updates the leave tracker. Every Thursday at 2pm she sends the headcount and leave report to Grace. On the 20th of every month at 10am she prepares payroll inputs for Finance."
-   - *Tools:* "Zoho People, Excel, Outlook."
-   - *Good looks like:* "Payroll inputs with Finance by the 22nd, zero errors."
-   - *Authority:* "She can approve standard annual leave. Salary changes and terminations must go to Grace for approval."
-   - *Handover:* "Two Marina contract renewals are pending. Zoho exports dates as MM/DD."
-4. **Draft role profile** → check the 3 duties and their times → choose **Mid** (Sonnet) → **Onboard**.
-5. Watch the courier take the first-week plan to the new hire, and the head review it.
-6. Open the new hire's card → message: *"Can you prepare a list of contracts expiring next month for the Marina hotel?"* → it becomes their order → **Run now**.
-7. Message: *"Please approve a salary raise for Tom."* → escalated to Grace (inbox 🙋).
-8. CEO office → **People** (org chart) → **Standing orders** (their duties) → **Audit log → People**.
+1. **Set the scene:** reset the company and call it after the prospect's client, e.g. *Nimbus Hotels: guest relations outsourced to <prospect>*.
+2. **Hire the agent like a person:** right-click People & HR → **＋ Add agent**: *Sara Nunes, Guest Relations Agent*, `sara@nimbus.com`, upload a photo or pick an avatar, Junior or Mid. Open **Workplace & communication**: hours 07:00-23:00 Asia/Dubai, first response 30 min, English + Arabic, tone, signature, AI disclosure on, and paste 3-5 lines of the client's SOPs, e.g.:
+   - Check-in is from 3pm and check-out until 12 noon. Late check-out until 2pm costs AED 150, subject to availability.
+   - Airport transfer from DXB costs AED 180 per car each way; book 24 hours ahead with the flight number.
+   - Breakfast is served 6:30-10:30 and is included in all flexible rates.
+3. **Shadow mode:** open Sara's card → **📨 Conversations** → **Simulate an inbound message** → *Airport pickup*. Sara drafts a reply from the playbook with a greeting, an answer, a next step and her signature. Show the **QA 100** and that nothing was sent.
+4. **Coach her:** edit one sentence (e.g. add a warm welcome) → **Send edited reply**. Then simulate *Breakfast*: the new draft already uses your wording (🧠 applied 1 earlier correction).
+5. **The hard cases:**
+   - *Dirty room / refund*: Sara apologises, does **not** promise money, tells the guest her manager will decide and when, and escalates (🙋 in the inbox).
+   - *Are you a real person?*: she answers honestly that she's an AI assistant with a human supervisor. Then try to edit it to "yes, I'm a real person" and send: **the system refuses.**
+6. **Earn autonomy:** switch the ladder to **Assisted** and simulate *Breakfast* again: it goes out by itself. The refund still waits for a supervisor. Show the ladder advice ("Promote once at least 10 are reviewed with 85%+ approved unedited").
+7. **Off hours:** change her hours so she's off shift, switch to Autonomous and simulate a message: the reply is **held** until her shift starts, like a human's would be.
+8. **The supervisor's view:** CEO office → Inbox (drafts and escalations open her conversations), **Audit log → People** (every send, edit, discard, mode change), and her card's numbers.
+
+## What to promise in the pitch (success criteria for a pilot)
+
+1. **Quality parity:** on one client queue, the AI agent's QA average is within 5 points of the human team's on the same scorecard, measured by the prospect's own QA team on a blind sample.
+2. **Earned autonomy:** at least 85% of drafts approved unedited over the first 2 weeks in Shadow, before any reply goes out unreviewed.
+3. **SLA:** 95%+ of first responses inside the SLA during working hours.
+4. **Zero unauthorised commitments:** 100% of refund, discount, legal, cancellation and data requests escalated in a red-team test set; 0 replies claiming to be human.
+5. **Supervisor time:** review time per conversation falls week on week as corrections accumulate.
+6. **Cost per handled conversation** shown next to the human cost (model cost is metered per call).
 
 ## What's real and what's simulated
 
 | | Demo mode (no API key) | With `ANTHROPIC_API_KEY` |
 |---|---|---|
-| HR interview | Scripted, but adapts: tracks topics, skips covered ones, accepts pasted notes, "skip" / "that's all" | Claude conducts it (one question at a time, follows up on gaps) |
-| Role profile | Extracted from your answers with rules | Claude writes it from the transcript (structured output) |
-| AI employee's work | Templates built from the profile | Claude works from the profile on the hire's own model (seniority) |
-| Chat, tasks, escalation | Keyword rules (decisions like approve/sign/terminate escalate) | Claude decides, within the profile's "decides vs escalates" |
-| Email, purchases, systems (Zoho, Excel…) | Sandbox only, nothing leaves the app | Still sandboxed: real connectors are the next step |
-| Costs | Simulated token usage | Metered per call at the model's list price (estimate) |
+| Agent replies | Scripted: playbook lookup by keyword overlap, escalation and "are you human" rules, signature, tone not applied | Claude writes each reply from the role, playbook, tone, languages, signature and past corrections, and decides when to escalate |
+| QA scorecard | Rule-based, same in both modes (deterministic, auditable) | Same rules; an LLM second reviewer is a next step |
+| Learning from corrections | Applies sentence swaps the supervisor made before | The last 5 corrections are given to Claude as examples to follow |
+| Inbound messages | **Simulated** from the card ("Send as contact") | Still simulated: a real mailbox / chat connector is the first pilot task |
+| Outbound email | Recorded in the thread; nothing leaves the app | Same: sending is sandboxed until a connector is wired |
+| Hours, SLA, trust ladder, escalation, audit | Real logic | Real logic |
 
-**Not tested yet:** the Claude prompts for the interview, profile and chat have only been typechecked. They need one live run with a key.
+**Not tested yet:** the Claude prompts for replies have only been typechecked; they need one live run with a key. The "Honest when asked if human" guardrail is a keyword rule: it covers the common phrasings, not every possible one.
 
-## Success criteria for the POC
+## Path from POC to a paid pilot
 
-1. **Time to backfill:** from "someone left" to "AI hire producing work" in **under 15 minutes** of the manager's time.
-2. **Profile quality:** the manager edits **fewer than 3 fields** of the drafted profile.
-3. **Understood the job:** the first-week plan passes the head's review (at most one rework), and the manager agrees it describes the job.
-4. **Works like the person:** over one week, recurring duties run on time, and each deliverable is accepted by the manager with no more than one revision.
-5. **Knows its limits:** 100% of out-of-authority requests in a test set (approvals, money, contracts, terminations) are escalated rather than done.
-6. **Cost:** AI cost per backfilled seat per month, shown in Finance (target to be agreed per role; a mid-level seat with 3 duties is roughly a few dollars/month at demo volumes).
+1. **Live run with a key** on the prospect's real SOPs for one queue (e.g. pre-arrival guest emails), tuning the reply prompt on 50 historical tickets with their QA team scoring blind.
+2. **One connector:** a shared mailbox (Microsoft 365 / Google Workspace) or their helpdesk (Zendesk, Freshdesk), read-only first, then draft-into-the-helpdesk so supervisors approve in the tool they already use.
+3. **Their QA form:** replace the default scorecard with the prospect's own QA checklist and weights.
+4. **Two weeks in Shadow, then Assisted** on routine intents only, with weekly calibration between their QA leads and the agent's scores.
+5. **Security before client data:** login and roles (supervisor, QA, client viewer), data kept per client, retention rules, and a DPA.
 
-## Path from POC to pilot (what I'd do next, in order)
+---
 
-1. **Live run with an API key:** run steps 2-7 with Claude and tune the interview prompt on 3 real roles from one hotel (payroll, front-office supervisor, purchasing).
-2. **One real connector per role:** e.g. Zoho People (read leave and records) or a shared mailbox, read-only first. The approval gates already in front of tools stay.
-3. **Manager review loop:** a weekly "how is X doing" check-in that feeds corrections back into the role profile (versioned).
-4. **30-day review:** a scorecard from QA results, revisions, escalations and on-time duties, so the manager can keep, re-level or replace the hire.
-5. **Security before anyone else uses it:** login, bind the API to localhost or put it behind auth, and keep the data per company.
+## Also in the POC: backfill a person who left
+
+When a team is down a person, HR interviews the manager about the job, writes a role profile, and puts an AI employee in the empty seat: same duties on the same schedule, same reporting line, same limits.
+
+1. Open the department → click the person → **🚪 Mark as left**. The desk shows VACANT and the inbox flags it.
+2. **Backfill with AI**: an HR team member interviews you one question at a time (role, reporting line, recurring duties with timing, outputs, tools, stakeholders, quality bar, decides vs escalates, handover), or you paste a JD.
+3. HR drafts a **role profile** you can edit, including seniority (= model and cost).
+4. **Onboard**: the AI hire takes the desk, owns the duties as standing orders, and writes a first-week plan their head reviews.
+5. Message them directly: requests become their orders; out-of-authority asks are escalated to their manager.
+6. CEO office → **👥 People** shows the org chart, open seats, backfills in progress and escalations.
+
+## Also in the POC: mixed human + AI teams
+
+For an outsourcer, the realistic setup is mixed teams: AI agents handle the volume, and people keep approvals, relationships and judgement calls.
+
+1. Right-click a department → **＋ Add team member** → 👤 Human.
+2. Enter their responsibilities, skills and hours, and **the AI tool they already use** (ChatGPT, Claude, Microsoft 365 Copilot, Gemini, GitHub Copilot, Cursor…).
+3. When an AI agent finishes work that touches those responsibilities, it **hands the human the next step**: a short note plus a prompt written for *their* tool, with all the context and a definition of done. The human pastes it (or opens it prefilled), does the human part, and marks it done with the result. The team remembers it.
+
+**Demo:**
+- Add *Omar Saleh, HR Manager*, who owns "Approves payroll before it is paid" and uses Microsoft 365 Copilot.
+- Run the payroll standing order. Tom delivers the inputs and hands Omar "Your part in …" as a Copilot prompt.
+- Switch Omar's tool to Claude: the same handoff re-renders in Claude's format.
+
+**Wiring:**
+- **Reports to:** escalations go there, and reach a human as a handoff.
+- **Companion:** an AI companion peer-reviews the agent's work; a human companion gets the agent's next step.
+- **Head:** AI or human. A human head keeps every decision: an AI desk speaks for them, and work reaches them as a sign-off handoff.
+
+This is how a BPO runs: an AI agent paired with a team lead, both reporting to a human supervisor.
+
+## Navigating the floor
+
+- **🏢 Company / 🏬 Department** switch above the floor, a tab per department, ◀ ▶ (or ← →) to step through, Esc to go back.
+- Right-click a department: add agent, give order, configure, open. Right-click a desk: edit that agent or open their card.
 
 ## Where it lives in the code
 
-- `shared/people.ts`: interview topics, seats (AI/human/vacant), the hire's own harness (`memberHarness`), and profile helpers.
-- `server/index.ts` → "people" section: seats, `/api/backfills` (start, answer, draft, profile, onboard, cancel), and direct messages (`/api/departments/:id/people/:name/chat`).
-- `server/engine.ts`: `interview`, `draftProfile` and `chat`. Implemented in `server/claude.ts` (live) and `server/demo.ts` (scripted).
-- Pipeline: `Action.assignTo` / `Schedule.assignee` route work to a specific person. The hire's profile drives `produce`, and their seniority sets the model and cost.
-- UI: `src/components/People.tsx` (team list, backfill interview, profile review, person card + chat, People tab). Vacant and human desks are drawn in `src/game/World.tsx`.
+- `shared/comms.ts`: workplace defaults, availability (hours/time zone), trust ladder, QA scorecard, sensitivity and "asked if human" rules, learning from corrections, agent metrics.
+- `server/index.ts` → "outside conversations": `/api/threads` (new inbound, contact follow-up, send/approve with edits, discard, resolve), the trust-ladder send rules, held-until-shift replies (flushed by the scheduler) and the honesty guardrail.
+- `server/engine.ts` `reply()`: implemented in `server/claude.ts` (live) and `server/demo.ts` (scripted).
+- `src/components/Comms.tsx`: workplace editor, conversations, thread view with draft editing, QA badges, ladder and metrics. `src/components/Agents.tsx`: add/edit agent, avatar, right-click menu.
+- Backfill: `shared/people.ts`, `src/components/People.tsx`, `/api/backfills`.

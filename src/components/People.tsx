@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import type { Backfill, Company, Department, Duty, Person, RoleProfile, Seniority } from "../../shared/types";
 import { fmtUsd, harnessForSeniority, modelInfo, perOrderUsd, SENIORITY, seniorityOf } from "../../shared/harness";
 import { CADENCES } from "../../shared/ops";
-import { headcount, isBackfill, isHuman, isVacant, managerOf, MUST_COVER, TOPICS } from "../../shared/people";
+import { companionOf, headcount, isBackfill, isHuman, isVacant, managerOf, MUST_COVER, pairedWith, personIn, TOPICS } from "../../shared/people";
 import { api } from "../game/api";
 import { Bot } from "../game/Bot";
 import { Avatar, openAgentEditor } from "./Agents";
+import { AgentComms } from "./Comms";
+import { HumanHandoffs, HumanProfileView } from "./Handoffs";
 import { MAX_SEATS } from "../../shared/people";
 import { runAction, scheduleNext } from "../game/director";
 import { getState, setState, toast, useStore } from "../game/store";
@@ -36,7 +38,7 @@ export async function startBackfill(deptId: string, seat: string, role?: string)
 }
 
 export function openPerson(deptId: string, name: string) {
-  setState({ modal: "person", person: { deptId, name }, selected: null });
+  setState({ modal: "person", person: { deptId, name }, selected: null, personTab: "overview" });
 }
 
 function Badge({ p }: { p: Person }) {
@@ -61,7 +63,7 @@ export function TeamList({ dept }: { dept: Department }) {
               {!isVacant(p) && <span className="list-avatar"><Avatar p={p} color={dept.color} size={22} /></span>}
               <button className="linkish person-btn" disabled={isVacant(p)} onClick={() => openPerson(dept.id, p.name)} title={isVacant(p) ? "" : "Open card"}>
                 <b>{isVacant(p) ? p.role : p.name}</b>
-                <span className="muted small"> · {isVacant(p) ? `was ${p.name}` : p.role}{mgr !== dept.head.name ? ` · → ${mgr}` : ""}</span>
+                <span className="muted small"> · {isVacant(p) ? `was ${p.name}` : p.role}{mgr !== dept.head.name ? ` · → ${mgr}` : ""}{p.companion && !isVacant(p) ? ` · 🔗 ${p.companion.split(" ")[0]}` : ""}</span>
               </button>
               <Badge p={p} />
               {isVacant(p) && (
@@ -72,7 +74,7 @@ export function TeamList({ dept }: { dept: Department }) {
         })}
       </ul>
       {dept.team.length < MAX_SEATS && (
-        <button className="btn small ghost" onClick={() => openAgentEditor(dept.id)} title="Tip: right-click the department on the floor">＋ Add agent</button>
+        <button className="btn small ghost" onClick={() => openAgentEditor(dept.id)} title="An AI agent or a human. Tip: right-click the department on the floor, or click the ＋ seat in the room">＋ Add team member</button>
       )}
     </>
   );
@@ -342,9 +344,11 @@ export function PersonModal() {
   const [msg, setMsg] = useState("");
   const [sending, setSending] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [tab, setTab] = useState<"overview" | "comms" | "handoffs">(() => getState().personTab ?? "overview");
   const log = useRef<HTMLDivElement>(null);
   const dept = company?.departments.find((d) => d.id === ref?.deptId);
-  const p = dept?.team.find((t) => t.name === ref?.name);
+  const p = dept ? personIn(dept, ref?.name) : undefined;
+  const headCard = !!dept && !!p && p.name === dept.head.name;
   const close = () => setState({ modal: null, person: null });
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -362,7 +366,13 @@ export function PersonModal() {
   const cost = mine.reduce((n, a) => n + (a.costUsd ?? 0), 0);
   const owned = company.schedules.filter((s) => s.deptId === dept.id && s.assignee === p.name);
   const queued = company.actions.filter((a) => a.deptId === dept.id && a.assignTo === p.name && a.status === "queued");
-  const canChat = !isVacant(p) && !isHuman(p);
+  const canChat = !isVacant(p) && !isHuman(p) && !headCard;
+  const buddy = headCard ? undefined : companionOf(dept, p);
+  const pairs = pairedWith(dept, p.name).filter((t) => t.name !== buddy?.name);
+  const openHandoffs = (company.handoffs ?? []).filter((h) => h.deptId === dept.id && h.to === p.name && h.status === "open").length;
+  const doneHandoffs = (company.handoffs ?? []).filter((h) => h.deptId === dept.id && h.to === p.name && h.status === "done" && h.doneAt);
+  const avgH = doneHandoffs.length ? doneHandoffs.reduce((n, h) => n + (Date.parse(h.doneAt!) - Date.parse(h.createdAt)), 0) / doneHandoffs.length / 3_600_000 : 0;
+  const turnaround = !doneHandoffs.length ? "—" : avgH < 1 ? `${Math.max(1, Math.round(avgH * 60))} min` : avgH < 48 ? `${Math.round(avgH)} h` : `${Math.round(avgH / 24)} d`;
   const mgr = managerOf(dept, p);
   const pr = p.profile;
 
@@ -399,7 +409,31 @@ export function PersonModal() {
             <Avatar p={p} color={dept.color} size={48} />
             <div>
               <div className="pixel">{p.name.toUpperCase()}</div>
-              <div className="muted">{p.role} · {dept.emoji} {dept.name} · reports to <b>{mgr}</b></div>
+              <div className="muted">{p.role} · {dept.emoji} {dept.name} · {headCard ? <>head, reports to <b>you</b></> : <>reports to <b>{mgr}</b></>}</div>
+              {(buddy || pairs.length > 0) && (
+                <div className="wiring">🔗 {buddy && <>Companion: <b>{buddy.kind === "human" ? "👤" : "🤖"} {buddy.name}</b></>}{buddy && pairs.length > 0 && " · "}{pairs.length > 0 && <>Paired with {pairs.map((t) => `${t.kind === "human" ? "👤" : "🤖"} ${t.name.split(" ")[0]}`).join(", ")}</>}</div>
+              )}
+              {!headCard && !isVacant(p) && company.departments.length > 1 && (
+                <div className="supports">
+                  <span className="muted small">Also works for:</span>
+                  {company.departments.filter((x) => x.id !== dept.id).map((x) => {
+                    const on = (p.supports ?? []).includes(x.id);
+                    const toggle = async () => {
+                      try {
+                        await api.patchPerson(dept.id, p.name, { supports: on ? (p.supports ?? []).filter((id) => id !== x.id) : [...(p.supports ?? []), x.id] });
+                        await reload();
+                      } catch (e) {
+                        err(e);
+                      }
+                    };
+                    return (
+                      <button key={x.id} className={`chip ${on ? "on" : ""}`} style={{ ["--c" as string]: x.color }} title={on ? `Stop supporting ${x.name}` : `Also support ${x.head.name} in ${x.name}`} onClick={toggle}>
+                        {on ? "✓" : "+"} {x.emoji} {x.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {p.email && <div className="small"><a href={`mailto:${p.email}`}>✉ {p.email}</a></div>}
               <div className="person-tags">
                 <Badge p={p} />
@@ -415,14 +449,40 @@ export function PersonModal() {
           </div>
         </div>
         {p.focus && <div className="focus-note"><b>Specialty:</b> {p.focus}</div>}
+        {canChat && (
+          <div className="tabs person-tabs">
+            <button className={tab === "overview" ? "on" : ""} onClick={() => setTab("overview")}>Overview</button>
+            <button className={tab === "comms" ? "on" : ""} onClick={() => setTab("comms")}>
+              📨 Conversations{(company.threads ?? []).some((t) => t.agent === p.name && t.messages.some((m) => m.status === "draft")) ? " •" : ""}
+            </button>
+          </div>
+        )}
+        {canChat && tab === "comms" && <AgentComms dept={dept} p={p} />}
+        {isHuman(p) && !isVacant(p) && (
+          <div className="tabs person-tabs">
+            <button className={tab !== "handoffs" ? "on" : ""} onClick={() => setTab("overview")}>Overview</button>
+            <button className={tab === "handoffs" ? "on" : ""} onClick={() => setTab("handoffs")}>
+              📤 Handoffs{openHandoffs ? ` (${openHandoffs} open)` : ""}
+            </button>
+          </div>
+        )}
+        {isHuman(p) && !isVacant(p) && tab === "handoffs" && <HumanHandoffs dept={dept} p={p} />}
 
-        <div className="person-grid">
+        <div className="person-grid" style={(canChat && tab === "comms") || (isHuman(p) && tab === "handoffs") ? { display: "none" } : undefined}>
           <div className="person-info">
+            {isHuman(p) ? (
+              <div className="kpis three">
+                <div className="kpi"><small>Handoffs open</small><b>{openHandoffs}</b></div>
+                <div className="kpi"><small>Done</small><b>{doneHandoffs.length}</b></div>
+                <div className="kpi"><small>Avg turnaround</small><b>{turnaround}</b></div>
+              </div>
+            ) : (
             <div className="kpis three">
               <div className="kpi"><small>Delivered</small><b>{mine.length}</b></div>
               <div className="kpi"><small>Right first time</small><b>{reviewed ? `${Math.round((firstPass / reviewed) * 100)}%` : "—"}</b></div>
               <div className="kpi"><small>AI cost</small><b>{fmtUsd(cost)}</b></div>
             </div>
+            )}
 
             {p.onboarding && (
               <>
@@ -454,6 +514,8 @@ export function PersonModal() {
                 <ProfileList label="Tools" xs={pr.tools} />
                 <ProfileList label="Handover" xs={pr.handover} />
               </>
+            ) : isHuman(p) ? (
+              <HumanProfileView p={p} />
             ) : (
               <p className="muted small">{isHuman(p) ? "A human colleague. AI work is never assigned to them; they show in the org chart and can be backfilled if they leave." : "Generated with the department. Mark them as left and backfill the seat to give it a role profile learned from you."}</p>
             )}
@@ -471,7 +533,7 @@ export function PersonModal() {
           </div>
 
           <div className="person-chat">
-            <h4>Direct messages</h4>
+            <h4>{isHuman(p) ? "Working with AI teammates" : "Direct messages"}</h4>
             {canChat ? (
               <>
                 <div className="bf-chat dm" ref={log}>
@@ -505,12 +567,19 @@ export function PersonModal() {
                 {queued.length > 0 && <div className="muted small">{queued.length} task{queued.length > 1 ? "s" : ""} queued for {p.name.split(" ")[0]}.</div>}
               </>
             ) : (
-              <p className="muted small">{isHuman(p) ? `${p.name.split(" ")[0]} is human: use your usual tools.` : "Seat is empty."}</p>
+              isHuman(p) ? (
+                <div className="muted small">
+                  <p>{p.name.split(" ")[0]} is human: AI teammates don't message them here, they <b>hand work over</b> in the format {p.name.split(" ")[0]}'s AI tool understands.</p>
+                  <button className="btn small primary" onClick={() => setTab("handoffs")}>📤 Hand work to {p.name.split(" ")[0]}</button>
+                </div>
+              ) : (
+                <p className="muted small">Seat is empty.</p>
+              )
             )}
           </div>
         </div>
 
-        <div className="modal-actions person-actions">
+        <div className="modal-actions person-actions" style={headCard ? { display: "none" } : undefined}>
           {!pr && !isVacant(p) && (
             <button className="btn small ghost" onClick={async () => { await api.patchPerson(dept.id, p.name, { kind: isHuman(p) ? "ai" : "human" }).catch(err); await reload(); }}>
               {isHuman(p) ? "Mark as AI" : "Mark as human"}

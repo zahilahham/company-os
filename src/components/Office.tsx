@@ -103,6 +103,17 @@ function InboxTab({ c }: { c: Company }) {
       void reload();
     }
     const a = i.actionId ? c.actions.find((x) => x.id === i.actionId) : undefined;
+    // Conversation drafts and escalations open the agent's card on their conversations.
+    if ((i.kind === "approval" || i.kind === "escalation") && !i.actionId && /^(✉️|🙋) .+ (drafted a reply|escalated a conversation)/.test(i.title)) {
+      const d = c.departments.find((x) => x.id === i.deptId);
+      const p = d?.team.find((t) => i.title.includes(` ${t.name} `));
+      if (d && p) return setState({ modal: "person", person: { deptId: d.id, name: p.name }, personTab: "comms" });
+    }
+    if (/^📤 .+ handed work to /.test(i.title)) {
+      const d = c.departments.find((x) => x.id === i.deptId);
+      const p = d ? [...d.team, { name: d.head.name }].find((t) => i.title.endsWith(` ${t.name}`)) : undefined;
+      if (d && p) return setState({ modal: "person", person: { deptId: d.id, name: p.name }, personTab: "handoffs" });
+    }
     if (i.kind === "approval") return setState({ modal: null, tab: "actions" });
     if (a?.deliverable) return setState({ modal: "deliverable", viewing: a.id });
     if (i.kind === "alert" && /^🪑/.test(i.title)) return setState({ officeTab: "people" });
@@ -168,6 +179,9 @@ interface Draft {
   time: string;
   dayOfWeek: number;
   dayOfMonth: number;
+  assignee?: string;
+  approvers?: string[];
+  basedOn?: string;
 }
 
 const blank = (deptId = ""): Draft => ({ deptId, title: "", brief: "", deliverableType: "Report", cadence: "daily", time: "08:00", dayOfWeek: 1, dayOfMonth: 1 });
@@ -279,6 +293,37 @@ function SchedulesTab({ c }: { c: Company }) {
             <input type="time" value={draft.time} onChange={(e) => set("time", e.target.value)} />
           </div>
         </div>
+        <div className="grid2">
+          <div>
+            <label>Owner <span className="muted">(who does it)</span></label>
+            <select value={draft.assignee ?? ""} onChange={(e) => {
+              const who = d?.team.find((t) => t.name === e.target.value);
+              // Someone who works for several teams: their heads approve by default.
+              setDraft({ ...draft, assignee: e.target.value || undefined, approvers: who?.supports?.length && !(draft.approvers ?? []).length ? [draft.deptId, ...who.supports] : draft.approvers });
+            }}>
+              <option value="">The head picks</option>
+              {d?.team.filter((t) => t.status !== "vacant" && t.kind !== "human").map((t) => <option key={t.name} value={t.name}>{t.name} · {t.role}</option>)}
+            </select>
+          </div>
+          <div>
+            <label>Tracks against <span className="muted">(a finished plan)</span></label>
+            <select value={draft.basedOn ?? ""} onChange={(e) => set("basedOn", e.target.value || undefined)}>
+              <option value="">Nothing</option>
+              {c.actions.filter((x) => x.deliverable && !x.scheduleId).slice(-30).reverse().map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+            </select>
+          </div>
+        </div>
+        <label>Approved by <span className="muted">(these heads sign off before it reaches you)</span></label>
+        <div className="approver-picks">
+          {c.departments.map((x) => {
+            const on = (draft.approvers ?? []).includes(x.id);
+            return (
+              <button key={x.id} type="button" className={`chip ${on ? "on" : ""}`} onClick={() => set("approvers", on ? (draft.approvers ?? []).filter((id) => id !== x.id) : [...(draft.approvers ?? []), x.id])}>
+                {on ? "✓" : "+"} {x.emoji} {x.head.name.split(" ")[0]} ({x.name})
+              </button>
+            );
+          })}
+        </div>
         {d && (
           <p className="muted small-note">
             {describeCadence(draft)} · runs on {modelInfo(harnessOf(d).model)?.label ?? harnessOf(d).model} · about <b>{fmtUsd(projected)}/month</b>
@@ -340,7 +385,7 @@ function SchedulesTab({ c }: { c: Company }) {
                     <td className="actions-cell">
                       <button className="btn small" disabled={!d || busy} title="Run it now (the courier delivers it)" onClick={() => runNow(s)}>▶</button>
                       <button className="btn small ghost" onClick={() => toggle(s)}>{s.enabled ? "Pause" : "Resume"}</button>
-                      <button className="btn small ghost" onClick={() => setDraft({ id: s.id, deptId: s.deptId, title: s.title, brief: s.brief, deliverableType: s.deliverableType, cadence: s.cadence, time: s.time, dayOfWeek: s.dayOfWeek ?? 1, dayOfMonth: s.dayOfMonth ?? 1 })}>Edit</button>
+                      <button className="btn small ghost" onClick={() => setDraft({ id: s.id, deptId: s.deptId, title: s.title, brief: s.brief, deliverableType: s.deliverableType, cadence: s.cadence, time: s.time, dayOfWeek: s.dayOfWeek ?? 1, dayOfMonth: s.dayOfMonth ?? 1, assignee: s.assignee, approvers: s.approvers ?? [], basedOn: s.basedOn })}>Edit</button>
                       <button className="btn small ghost" title="Cancel this standing order" onClick={() => remove(s)}>✕</button>
                     </td>
                   </tr>

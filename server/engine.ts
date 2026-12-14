@@ -1,4 +1,5 @@
-import type { Action, Backfill, Candidate, ChatLine, Company, Department, Hire, InterviewTopic, Person, RoleProfile, RouteStep } from "../shared/types";
+import type { HandoffPacket } from "../shared/types";
+import type { Action, Backfill, Candidate, ChatLine, Company, Department, Hire, InterviewTopic, Person, RoleProfile, RouteStep, Thread } from "../shared/types";
 import type { ToolRequest } from "./tools";
 
 /** What Claude (or the demo engine) produces when a department is founded. */
@@ -96,6 +97,14 @@ export interface DraftedProfile {
 }
 
 /** An employee's answer to a direct message from the CEO. */
+export interface AgentReply {
+  reply: string;
+  /** One sentence for the manager, when the request is outside the agent's authority. */
+  escalate?: string;
+  /** Supervisor corrections applied (demo engine shows them explicitly). */
+  learned?: string[];
+}
+
 export interface ChatReply {
   reply: string;
   /** The message asks for a piece of work: file it as an order for this person. */
@@ -153,4 +162,8 @@ export interface Engine {
   draftProfile(company: Company, hr: Department, dept: Department, b: Backfill, onUsage: OnUsage): Promise<DraftedProfile>;
   /** A team member answers a direct message from the CEO, in role. Runs on the member's harness. */
   chat(company: Company, dept: Department, person: Person, history: ChatLine[], message: string, onUsage: OnUsage): Promise<ChatReply>;
+  /** Reply to an outside contact in a thread, as this agent, within their workplace rules. */
+  reply(company: Company, dept: Department, person: Person, thread: Thread, onUsage: OnUsage): Promise<AgentReply>;
+  /** An AI teammate (from) hands a piece of work to a human colleague: what is needed, background, steps, definition of done. */
+  handoff(company: Company, dept: Department, from: string, to: Person, task: string, context: string, onUsage: OnUsage): Promise<HandoffPacket>;
 }

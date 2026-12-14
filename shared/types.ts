@@ -27,6 +27,125 @@ export interface Person {
   avatar?: string;
   /** What this specialized agent is for: their expertise and how they work. Goes into their prompt. */
   focus?: string;
+  /** How they communicate: hours, SLA, languages, tone, signature, playbook, AI disclosure. */
+  workplace?: Workplace;
+  /** Trust ladder for outbound replies. Missing = shadow. */
+  mode?: TrustMode;
+  /** Supervisor edits to their drafts (last 20); fed back into their prompt. */
+  corrections?: { at: string; before: string; after: string }[];
+  /** Human team members: what they own, what they are good at, and the AI tool they work with. */
+  human?: HumanProfile;
+  /** Their pair: a teammate or the head (AI or human). An AI companion peer-reviews their work; a human companion gets the next step after each delivery. */
+  companion?: string;
+  /** Other departments (ids) this person also works for, e.g. a strategy tracker shared by HR and Marketing. Their heads review this person's reports too. */
+  supports?: string[];
+}
+
+/** The AI assistant a human colleague works with. AI teammates write handoffs as ready-to-paste prompts for it. */
+export type AiTool = "none" | "chatgpt" | "claude" | "copilot" | "gemini" | "github-copilot" | "cursor" | "other";
+
+export interface HumanProfile {
+  /** What they own, one item per entry. */
+  responsibilities: string[];
+  /** What they are good at. */
+  skills: string[];
+  /** e.g. "Sun-Thu 09:00-18:00 Dubai". */
+  hours?: string;
+  aiTool: AiTool;
+  /** The tool name when aiTool is "other". */
+  aiToolName?: string;
+  /** How they like work handed over: format, language, level of detail. */
+  prefers?: string;
+}
+
+/** What an AI teammate hands to a human: the content. The prompt for their tool is rendered from it (shared/handoff.ts). */
+export interface HandoffPacket {
+  title: string;
+  /** Two or three sentences for the human: what is needed and why. */
+  summary: string;
+  /** Background the human (and their AI tool) needs: facts, numbers, earlier work. */
+  context: string;
+  steps: string[];
+  /** How the human knows it is done. */
+  acceptance: string[];
+  /** When it is needed, in words. */
+  due?: string;
+}
+
+export interface Handoff {
+  id: string;
+  deptId: string;
+  /** The human it is for. */
+  to: string;
+  /** The AI teammate (or head) handing it over. */
+  from: string;
+  createdAt: string;
+  status: "open" | "done";
+  packet: HandoffPacket;
+  /** The delivered action it follows from (automatic handoffs). */
+  actionId?: string;
+  source: "auto" | "manual";
+  /** What the human reported back when closing it. The team remembers it. */
+  result?: string;
+  doneAt?: string;
+}
+
+export type TrustMode = "shadow" | "assisted" | "autonomous";
+
+export interface Workplace {
+  /** 0 = Sunday … 6 = Saturday */
+  days: number[];
+  start: string;
+  end: string;
+  timezone: string;
+  /** First-response target during working hours. */
+  slaMins: number;
+  languages: string[];
+  tone: string;
+  signature: string;
+  /** The client's SOPs, FAQs and canned answers. */
+  playbook: string;
+  /** Add an "AI assistant" line to the signature. */
+  disclose: boolean;
+}
+
+export interface ReplyQa {
+  score: number;
+  checks: { name: string; pass: boolean; note: string }[];
+}
+
+export interface ThreadMsg {
+  from: "contact" | "agent" | "supervisor";
+  text: string;
+  at: string;
+  /** agent messages: draft = waiting for a supervisor; held = approved but outside working hours; sent; discarded. */
+  status?: "draft" | "held" | "sent" | "discarded";
+  /** A supervisor approved, edited or discarded it. */
+  reviewed?: boolean;
+  edited?: boolean;
+  qa?: ReplyQa;
+  /** What was escalated to the manager. */
+  escalated?: string;
+  /** Why it waits (e.g. "Sensitive: refund"). */
+  why?: string;
+  /** Supervisor corrections the agent applied in this reply. */
+  learned?: string[];
+}
+
+/** A conversation with an outside contact (a client's customer, a vendor…), handled by one agent. */
+export interface Thread {
+  id: string;
+  deptId: string;
+  agent: string;
+  contact: { name: string; email: string; org?: string };
+  channel: "email" | "chat";
+  subject: string;
+  status: "open" | "waiting" | "escalated" | "resolved";
+  messages: ThreadMsg[];
+  createdAt: string;
+  slaMins: number;
+  /** Minutes from the first inbound message to the first reply that went out. */
+  firstResponseMins?: number;
 }
 
 export interface ChatLine {
@@ -103,6 +222,12 @@ export interface DepartmentHead {
   name: string;
   title: string;
   personality: string;
+  /** Missing = "ai". A human head decides; the department's AI desk speaks for them and sends them sign-offs and escalations as handoffs. */
+  kind?: "ai" | "human";
+  email?: string;
+  avatar?: string;
+  /** Human heads: responsibilities, skills and the AI tool they use (handoffs are written for it). */
+  human?: HumanProfile;
 }
 
 export interface MemoryEntry {
@@ -242,6 +367,18 @@ export interface Action {
   qa?: QaResult;
   /** Team member this order is addressed to (the head still hands it over). */
   assignTo?: string;
+  /** Heads who must approve this deliverable before it reaches the CEO (from the standing order). */
+  approvals?: Approval[];
+}
+
+/** One department head's approval of a deliverable before it goes to the CEO. */
+export interface Approval {
+  deptId: string;
+  head: string;
+  status: "pending" | "approved" | "changes";
+  /** What the head said (approval note, or what must change). */
+  note?: string;
+  at?: string;
 }
 
 /** One acceptance check the head ran on a deliverable. */
@@ -285,6 +422,10 @@ export interface Schedule {
   runs: number;
   /** Team member who owns this duty (e.g. a backfilled AI employee). Missing = the head picks. */
   assignee?: string;
+  /** Departments (ids) whose heads must approve each run before it reaches the CEO. */
+  approvers?: string[];
+  /** A finished deliverable (action id) every run tracks against, e.g. the strategy plan. Passed in as input. */
+  basedOn?: string;
 }
 
 /** Company-wide rules the CEO sets once instead of approving every single thing. */
@@ -344,6 +485,9 @@ export interface Company {
   alerts?: Record<string, string>;
   /** HR backfills: intake interviews and AI hires replacing people who left. */
   backfills: Backfill[];
+  /** Conversations with outside contacts handled by AI agents. */
+  threads?: Thread[];
+  handoffs?: Handoff[];
 }
 
 /** Live notifications pushed to every open client (GET /api/events). */

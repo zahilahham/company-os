@@ -7,6 +7,10 @@ import { openOffice } from "./Office";
 import { SENIORITY, modelInfo } from "../../shared/harness";
 import { describeCadence } from "../../shared/ops";
 import { TeamList } from "./People";
+import { Avatar, openAgentEditor } from "./Agents";
+import { HumanProfileView } from "./Handoffs";
+import { openWiring } from "./Wiring";
+import { headAsPerson } from "../../shared/people";
 
 export function Inspector() {
   const dept = useStore((s) => s.company?.departments.find((d) => d.id === s.selected));
@@ -14,6 +18,7 @@ export function Inspector() {
   const work = useStore((s) => s.company?.actions.filter((a) => a.deptId === s.selected && a.status !== "dismissed"));
   const schedules = useStore((s) => s.company?.schedules?.filter((x) => x.deptId === s.selected));
   const [confirm, setConfirm] = useState(false);
+  const openHead = useStore((st) => (st.company?.handoffs ?? []).filter((h) => h.deptId === st.selected && h.status === "open" && h.to === st.company?.departments.find((x) => x.id === st.selected)?.head.name).length);
   if (!dept) return null;
 
   const dissolve = async () => {
@@ -40,11 +45,19 @@ export function Inspector() {
       </div>
 
       <div className="insp-person">
-        <Bot color={dept.color} variant="head" size={40} />
-        <div>
-          <b>{dept.head.name}</b>
+        {dept.head.avatar || dept.head.kind === "human" ? <Avatar p={headAsPerson(dept)} color={dept.color} size={40} /> : <Bot color={dept.color} variant="head" size={40} />}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <b>{dept.head.name}</b> <button className="linkish small" onClick={() => openAgentEditor(dept.id, dept.head.name)} title="AI or human, title, email, avatar">✏️ Edit head</button> <button className="linkish small" onClick={() => openWiring(dept.id)} title="Who reports to whom, who works in pairs">🔌 Wiring</button>
           <div className="muted">{dept.head.title}</div>
-          <p className="persona">{dept.head.personality}</p>
+          <div className="head-badges">
+            <span className={`pbadge ${dept.head.kind === "human" ? "human" : "ai"}`}>{dept.head.kind === "human" ? "👤 Human head" : "🤖 AI head"}</span>
+            {dept.head.kind === "human" && <button className="linkish small" onClick={() => setState({ modal: "person", person: { deptId: dept.id, name: dept.head.name }, personTab: "handoffs", selected: null })}>📤 Handoffs{openHead ? ` (${openHead})` : ""}</button>}
+          </div>
+          {dept.head.kind === "human" ? (
+            <div className="small"><HumanProfileView p={headAsPerson(dept)} /><p className="muted small">An AI desk speaks for {dept.head.name.split(" ")[0]} on the floor. Sign-offs and escalations reach them as handoffs.</p></div>
+          ) : (
+            <p className="persona">{dept.head.personality}</p>
+          )}
         </div>
       </div>
 

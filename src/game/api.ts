@@ -1,4 +1,4 @@
-import type { Action, Backfill, Brand, Company, Department, Depth, Harness, Hire, InboxItem, MissionEvent, Policy, RoleProfile, RunRequest, Schedule, Seniority, ServerInfo } from "../../shared/types";
+import type { Action, Backfill, Brand, Company, Department, Depth, Harness, Hire, InboxItem, MissionEvent, Policy, RoleProfile, RunRequest, Schedule, Seniority, ServerInfo, Thread, TrustMode, Workplace, Handoff, HumanProfile } from "../../shared/types";
 
 async function json<T>(res: Response): Promise<T> {
   const body = await res.json().catch(() => ({}));
@@ -63,10 +63,20 @@ export const api = {
   setSeniority: (deptId: string, seniority: Seniority) => send<Department>("PUT", `/api/departments/${deptId}/seniority`, { seniority }),
 
   // ---- people ----
-  addPerson: (deptId: string, p: { name: string; role: string; kind: "human" | "ai"; reportsTo?: string; email?: string; avatar?: string; focus?: string; seniority?: string }) => send<Department>("POST", `/api/departments/${deptId}/people`, p),
-  patchPerson: (deptId: string, name: string, patch: { status?: "vacant"; kind?: "human" | "ai"; reportsTo?: string; role?: string; onboardingIndex?: number; email?: string; avatar?: string; focus?: string; seniority?: string }) =>
+  addPerson: (deptId: string, p: { name: string; role: string; kind: "human" | "ai"; reportsTo?: string; email?: string; avatar?: string; focus?: string; seniority?: string; workplace?: Workplace; human?: HumanProfile; companion?: string }) => send<Department>("POST", `/api/departments/${deptId}/people`, p),
+  patchPerson: (deptId: string, name: string, patch: { status?: "vacant"; kind?: "human" | "ai"; reportsTo?: string; role?: string; onboardingIndex?: number; email?: string; avatar?: string; focus?: string; seniority?: string; mode?: TrustMode; workplace?: Workplace; human?: HumanProfile; companion?: string; supports?: string[] }) =>
     send<Department>("PATCH", `/api/departments/${deptId}/people/${encodeURIComponent(name)}`, patch),
+  approveAction: (id: string, deptId: string, approve: boolean, note?: string) => send<Action>("POST", `/api/actions/${id}/approvals/${deptId}`, { approve, note }),
+  aiApprove: (id: string, deptId: string) => send<Action>("POST", `/api/actions/${id}/approvals/${deptId}/ai`),
   removePerson: (deptId: string, name: string) => send<Department>("DELETE", `/api/departments/${deptId}/people/${encodeURIComponent(name)}`),
+  patchHead: (deptId: string, b: { kind?: "ai" | "human"; title?: string; personality?: string; email?: string; avatar?: string; human?: HumanProfile }) => send<Department>("PATCH", `/api/departments/${deptId}/head`, b),
+  newHandoff: (b: { deptId: string; to: string; from: string; task: string; context?: string }) => send<Handoff>("POST", "/api/handoffs", b),
+  handoffStatus: (id: string, status: "done" | "open" | "delete", result?: string) => send<Handoff>("POST", `/api/handoffs/${id}/status`, { status, result }),
+  newThread: (b: { deptId: string; agent: string; channel: "email" | "chat"; subject: string; text: string; contact: { name: string; email: string; org?: string } }) => send<Thread>("POST", "/api/threads", b),
+  threadInbound: (id: string, text: string) => send<Thread>("POST", `/api/threads/${id}/inbound`, { text }),
+  sendThread: (id: string, text?: string) => send<Thread>("POST", `/api/threads/${id}/send`, text === undefined ? {} : { text }),
+  discardThread: (id: string) => send<Thread>("POST", `/api/threads/${id}/discard`),
+  threadStatus: (id: string, status: "resolved" | "open") => send<Thread>("POST", `/api/threads/${id}/status`, { status }),
   chat: (deptId: string, name: string, message: string) => send<{ dept: Department; action?: Action }>("POST", `/api/departments/${deptId}/people/${encodeURIComponent(name)}/chat`, { message }),
   startBackfill: (deptId: string, seat: string, role?: string) => send<Backfill>("POST", "/api/backfills", { deptId, seat, role }),
   answerBackfill: (id: string, text: string) => send<Backfill>("POST", `/api/backfills/${id}/answer`, { text }),

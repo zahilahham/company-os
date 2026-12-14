@@ -54,15 +54,23 @@ export interface State {
   speed: 1 | 2 | 3;
   depth: Depth;
   selected: string | null; // inspected department id
-  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office" | "backfill" | "person" | "agent";
+  modal: null | "newDept" | "onboarding" | "branding" | "deliverable" | "harness" | "office" | "backfill" | "person" | "agent" | "wiring";
+  /** Department shown on the wiring board. */
+  wiringFor: string | null;
+  /** Draw reporting lines and pairs on the office floor. */
+  showWires: boolean;
   /** Agent being added (no name) or edited. */
   agentEdit: { deptId: string; name?: string } | null;
   /** Right-click menu on a department or desk. */
   ctxMenu: { deptId: string; person?: string; x: number; y: number } | null;
+  /** A wire being dragged from a desk on the floor. */
+  wireDrag: { deptId: string; name: string } | null;
   /** Backfill shown in the HR interview modal. */
   backfillId: string | null;
   /** Team member shown in the person card. */
   person: { deptId: string; name: string } | null;
+  /** Tab the person card opens on. */
+  personTab?: "overview" | "comms" | "handoffs";
   /** Open tab of the CEO office. */
   officeTab: OfficeTab;
   /** Department to pre-select when adding a standing order. */
@@ -111,7 +119,10 @@ let state: State = {
   backfillId: null,
   person: null,
   agentEdit: null,
+  wiringFor: null,
+  showWires: typeof localStorage === "undefined" || localStorage.getItem("showWires") !== "0",
   ctxMenu: null,
+  wireDrag: null,
   bg: null,
   viewing: null,
   harnessFor: null,

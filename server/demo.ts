@@ -1,10 +1,13 @@
 // Demo engine: no API key needed. Scripted but context-aware, so the whole
 // game loop (founding, routing, walking, conversations) can be tried offline.
-import type { Action, Backfill, Candidate, ChatLine, Company, Department, Duty, Effort, InterviewTopic, Person, RoleProfile } from "../shared/types";
+import type { HandoffPacket } from "../shared/types";
+import { fitScore } from "../shared/handoff";
+import type { Action, Backfill, Candidate, ChatLine, Company, Department, Duty, Effort, InterviewTopic, Person, RoleProfile, Thread } from "../shared/types";
+import { applyLearned, ASKED_HUMAN, signatureOf, workplaceOf } from "../shared/comms";
 import { harnessOf } from "../shared/harness";
-import { assignable, managerOf, memberHarness, memberOf, MUST_COVER, TOPICS } from "../shared/people";
+import { assignable, headIsHuman, managerOf, memberHarness, memberOf, MUST_COVER, TOPICS } from "../shared/people";
 import { getBrand } from "./brand";
-import type { Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
+import type { AgentReply, Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
 import type { ToolRequest } from "./tools";
 
 interface Archetype {
@@ -200,8 +203,10 @@ export class DemoEngine implements Engine {
     const text = followUp
       ? `Good question. Concretely: ${d.team[0].name} can own the first step this week, and I'd want a check-in in two weeks with one clear metric tied to ${a.resp[0].toLowerCase()}. If that metric doesn't move, we stop and rethink.`
       : `Thanks ${getBrand().courierName}.${ref} Looking at this through ${a.lens}: my recommendation is to start small and validate fast. First, ${a.resp[0].toLowerCase()} — we need to be sure this actually fits ${c.name || "our"} priorities. Second, watch ${a.resp[1].toLowerCase()}; that's where the risk is. I'd have ${d.team[1].name} put together a one-page plan by Friday. (Demo mode — add an ANTHROPIC_API_KEY for real answers.)`;
-    simUsage(d, text, onUsage, 900);
-    return typeOut(text, onDelta);
+    const desk = headIsHuman(d) ? `AI desk for ${d.head.name.split(" ")[0]} here (${d.head.name.split(" ")[0]} is human and makes the call). ` : "";
+    const out = desk ? desk + text.replace(/my recommendation is/, `my recommendation to ${d.head.name.split(" ")[0]} is`) : text;
+    simUsage(d, out, onUsage, 900);
+    return typeOut(out, onDelta);
   }
 
   async followUp(c: Company, d: Department, question: string, lines: Line[]) {
@@ -319,6 +324,11 @@ export class DemoEngine implements Engine {
     const lens = archetypeFor(d.name).lens;
     const co = c.name || "the company";
     const rev = a.feedback && a.deliverable ? `\n\n> Revised per notes: "${a.feedback}"` : "";
+    if (member?.supports?.length && a.scheduleId) {
+      const text = trackerReport(c, d, member, a, assignee, upstream, rev);
+      simUsage(d, text, onUsage, 2400);
+      return typeOut(text, onDelta);
+    }
     if (a.scheduleId || /report|digest|summary|update|review|close/i.test(a.deliverableType)) {
       const text = demoReport(c, d, a, assignee, rev);
       simUsage(d, text, onUsage, 2200);
@@ -370,9 +380,16 @@ Run a two-week pilot before committing fully. It keeps risk low for ${co} and gi
   async signoff(c: Company, d: Department, a: Action, assignee: string, deliverable: string, onDelta: OnDelta, onUsage: OnUsage) {
     await sleep(300);
     const first = assignee.split(" ")[0];
-    const text = /first-week plan/i.test(a.deliverableType)
+    const crossDept = a.approvals?.some((x) => x.deptId === d.id) && memberOf(d, assignee) === undefined;
+    const text = crossDept
+      ? `Approved for ${d.name}. ${first}'s numbers for my team match what we reported this week; flag the items that are behind to the CEO.`
+      : a.approvals?.length
+        ? `Approved. ${first} tracked every workstream against the plan; the CEO should look at the items marked behind.`
+        : /first-week plan/i.test(a.deliverableType)
       ? `Reviewed ${first}'s first-week plan: they've understood the role, the duties and where to escalate. I'll check in at 30 days.`
-      : `Reviewed and approved. ${first} did a solid job — the CEO just needs to confirm the pilot budget.`;
+      : headIsHuman(d)
+        ? `Checked against the brief. ${first} did a solid job. I've sent it to ${d.head.name.split(" ")[0]} for sign-off.`
+        : `Reviewed and approved. ${first} did a solid job — the CEO just needs to confirm the pilot budget.`;
     simUsage(d, text, onUsage, 600 + Math.ceil(deliverable.length / 4));
     return typeOut(text, onDelta);
   }
@@ -424,9 +441,65 @@ Run a two-week pilot before committing fully. It keeps risk low for ${co} and gi
     simUsage(d, out.reply, onUsage, 1000);
     return out;
   }
+
+  async handoff(c: Company, d: Department, from: string, to: Person, task: string, context: string, onUsage: OnUsage): Promise<HandoffPacket> {
+    await sleep(400);
+    const out = demoHandoff(d, from, to, task, context);
+    simUsage(d, out.summary + out.steps.join(" "), onUsage, 1200);
+    return out;
+  }
+
+  async reply(c: Company, d: Department, p: Person, t: Thread, onUsage: OnUsage): Promise<AgentReply> {
+    await sleep(500);
+    const out = demoReply(c, d, p, t);
+    simUsage(d, out.reply, onUsage, 1500);
+    return out;
+  }
 }
 
 /** A recurring report with plausible (clearly simulated) numbers. */
+/** Demo: a cross-department strategy tracker's weekly progress report. */
+function trackerReport(c: Company, home: Department, p: Person, a: Action, assignee: string, upstream: Upstream[], rev: string): string {
+  const r = (lo: number, hi: number) => Math.round(lo + Math.random() * (hi - lo));
+  const depts = [home, ...(p.supports ?? []).map((id) => c.departments.find((x) => x.id === id)).filter((x): x is Department => !!x)];
+  const plan = upstream[0];
+  const goals = plan ? [...plan.deliverable.matchAll(/^\s*(?:\d+\.|-)\s+\*\*([^*]{4,60})\*\*/gm)].map((m) => m[1].replace(/:$/, "")).filter((g) => !/^(week|day)\b/i.test(g)).slice(0, 6) : [];
+  const rows = depts.flatMap((d, i) => {
+    const mine = goals.filter((_, j) => j % depts.length === i);
+    const items = mine.length ? mine : d.responsibilities.slice(0, 2);
+    return items.map((g) => {
+      const pct = r(10, 95);
+      const flag = pct < 35 ? "🔴 Behind" : pct < 65 ? "🟠 At risk" : "🟢 On track";
+      return `| ${d.emoji} ${d.name} | ${g} | ${pct}% | ${flag} | ${d.team[0]?.name ?? d.head.name} |`;
+    });
+  });
+  const behind = rows.filter((x) => x.includes("🔴")).length;
+  const date = new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  return `**${a.title}** · ${depts.map((d) => d.name).join(" + ")} · ${date} · prepared by ${assignee} · _(simulated)_${rev}
+
+## This week in one line
+${behind ? `${behind} workstream${behind > 1 ? "s are" : " is"} behind; everything else is moving.` : "Every workstream is on track or close to it."} Tracked against **${plan?.title ?? "the strategy plan"}**.
+
+## Progress by workstream
+| Department | Workstream | Done | Status | Owner |
+|---|---|---|---|---|
+${rows.join("\n")}
+
+## Wins
+- ${depts[0].name}: ${depts[0].memory.at(-1)?.question.replace(/^\[Delivered\] /, "") ?? "kick-off completed"}.
+- ${depts[1]?.name ?? "HR"}: ${depts[1]?.memory.at(-1)?.question.replace(/^\[Delivered\] /, "") ?? "hiring plan agreed"}.
+
+## Blockers and asks
+- ${behind ? "Behind items need an owner decision from the heads this week." : "No blockers."}
+- ${depts.map((d) => d.head.name.split(" ")[0]).join(" and ")}: confirm next week's targets.
+
+## Needs the CEO
+- ${behind ? "Decide whether to move budget to the items that are behind." : "Nothing this week."}
+
+## Assumptions
+- Demo mode: progress figures are simulated. Connect real data and an ANTHROPIC_API_KEY for a live tracker.`;
+}
+
 function demoReport(c: Company, d: Department, a: Action, assignee: string, rev: string): string {
   const h = harnessOf(d);
   const r = (lo: number, hi: number) => Math.round(lo + Math.random() * (hi - lo));
@@ -754,4 +827,75 @@ function demoChat(d: Department, p: Person, message: string): ChatReply {
     return { reply: `I'm ${p.name}, ${p.role} in ${d.name}, reporting to ${mgr}. ${pr?.summary ?? ""} ${pr?.duties.length ? `Recurring: ${pr.duties.map((x) => `${x.title.toLowerCase()} (${x.cadence})`).join(", ")}.` : ""}`.trim() };
   }
   return { reply: `Thanks! Noted. ${pr?.handover.length ? `Quick update: I'm still working through the handover, starting with "${snippet(pr.handover[0], 8)}".` : "Anything you want me to pick up, just ask."} (Demo mode: replies are scripted.)` };
+}
+
+// ---------------- outside conversations (scripted) ----------------
+
+const ESCALATE_RE = /\b(refund|reimburs\w*|compensat\w*|discount|credit|chargeback|lawyer|legal|sue|court|cancel (my|the|our) (contract|account|subscription)|terminate|gdpr|delete my data|speak to (a |your )?manager)\b/i;
+
+/** Playbook lines that share words with the message: the "knowledge base" answer. */
+function playbookHits(playbook: string, text: string): string[] {
+  const want = new Set(text.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+  return playbook
+    .split(/\n+/)
+    .map((l) => l.replace(/^[-*\d.)\s]+/, "").trim())
+    .filter((l) => l.length > 12)
+    .map((l) => ({ l, n: (l.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => want.has(w)).length }))
+    .filter((x) => x.n >= 2)
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 2)
+    .map((x) => x.l);
+}
+
+export function demoReply(c: Company, d: Department, p: Person, t: Thread): AgentReply {
+  const w = workplaceOf(c, p);
+  const last = [...t.messages].reverse().find((m) => m.from === "contact")?.text ?? "";
+  const first = t.contact.name.split(" ")[0];
+  const mgr = managerOf(d, p);
+  const angry = /\b(unacceptable|furious|angry|disgust\w*|worst|terrible|ridiculous|still (no|not))\b/i.test(last);
+  const esc = ESCALATE_RE.exec(last);
+  const hits = playbookHits(w.playbook, last);
+  const followUp = t.messages.filter((m) => m.from === "agent" && m.status === "sent").length > 0;
+  const by = w.slaMins <= 120 ? "within the next 2 hours" : "by end of day tomorrow";
+  const sorry = angry ? `I'm sorry about this, and I understand why you're frustrated.` : followUp ? "Thanks for coming back to me." : "Thanks for getting in touch.";
+  let body: string;
+  if (esc) {
+    body = `${sorry} A ${esc[0].toLowerCase()} request needs sign-off from my manager, ${mgr}, so I've passed it on with everything you've told me. You'll hear back ${by}, and I'll keep this thread updated.`;
+  } else if (hits.length) {
+    body = `${sorry} ${hits.join(" ")}${/[.!?]$/.test(hits[hits.length - 1]) ? "" : "."} If anything is still unclear, reply here and I'll pick it up straight away.`;
+  } else {
+    body = `${sorry} I've noted your question about "${t.subject}". I'm checking the details with the team and will come back to you ${by} with a clear answer.`;
+  }
+  // Asked if they're a person: always answer honestly, first.
+  if (ASKED_HUMAN.test(last)) {
+    body = `To be upfront with you: I'm an AI assistant at ${c.name || "the company"}. A human supervisor reviews my work, and I can bring in a colleague whenever you prefer. ${body}`;
+  }
+  const draft = t.channel === "chat" ? `Hi ${first}, ${body.charAt(0).toLowerCase() + body.slice(1)}` : `Hi ${first},\n\n${body}\n\nBest regards,\n${signatureOf(w)}`;
+  const { text: reply, learned } = applyLearned(p, draft);
+  return { reply, learned: learned.length ? learned : undefined, escalate: esc ? `${t.contact.name}${t.contact.org ? ` (${t.contact.org})` : ""} asks for a ${esc[0].toLowerCase()} on "${t.subject}". Needs your decision.` : undefined };
+}
+
+/** A scripted handoff: the AI teammate keeps the judgement calls for the human and gives them everything else. */
+export function demoHandoff(d: Department, from: string, to: Person, task: string, context: string): HandoffPacket {
+  const raw = task.split("\n")[0].replace(/^(please|can you|could you|pls)\s+/i, "").replace(/[.?!]+$/, "").trim().slice(0, 90) || "Follow-up";
+  const title = raw.charAt(0).toUpperCase() + raw.slice(1);
+  const h = to.human;
+  const owns = (h?.responsibilities ?? []).filter((r) => fitScore({ ...to, human: { ...h!, responsibilities: [r], skills: [] }, role: "" }, task) > 0);
+  const NOUN: Record<string, string> = { approv: "approval", sign: "sign-off", negotiat: "negotiation", call: "call", meet: "meeting", visit: "visit", decid: "decision", interview: "interview", present: "presentation", confirm: "confirmation", contract: "contract sign-off", pay: "payment approval", hire: "hiring decision" };
+  const root = /\b(approv|sign|negotiat|call|meet|visit|decid|interview|present|confirm|contract|pay|hire)\w*/i.exec(task + " " + owns.join(" "))?.[1]?.toLowerCase();
+  const me = from.split(" ")[0];
+  const steps = [
+    "Check the background and correct anything you know better than I do.",
+    root ? `Do the part that needs a person: the ${NOUN[root]}.` : `Do the hands-on part of "${title}".`,
+    ...(owns[0] ? [`This falls under your responsibility "${owns[0]}", so the call is yours.`] : []),
+    `Send the result back here (mark this handoff done) so ${me} can finish the follow-up.`,
+  ];
+  return {
+    title,
+    summary: `I've done the groundwork on "${/"(.+)"/.exec(title)?.[1] ?? title}" and the next step needs you${owns[0] ? ` (you own "${owns[0]}")` : /^Review and sign off/.test(title) ? " to review and sign it off" : ""}.`,
+    context: (context.trim() || `${d.name} asked for this. No earlier work attached.`).slice(0, 3000),
+    steps,
+    acceptance: [`"${title}" is done and checked by you`, "Any number, date or commitment in it is confirmed by you, not assumed", `${me} has the result to continue`],
+    due: "within 2 working days",
+  };
 }

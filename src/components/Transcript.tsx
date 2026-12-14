@@ -14,7 +14,9 @@ function who(s: Speaker, depts: Department[], b: Brand) {
     return { name: s.name, sub: `${role}${d ? ` · ${d.name}` : ""}`, color: d?.color ?? "#888", emoji: "🧑‍💻" };
   }
   return d
-    ? { name: d.head.name, sub: `${d.head.title} · ${d.name}`, color: d.color, emoji: d.emoji }
+    ? d.head.kind === "human"
+      ? { name: `${d.name} AI desk`, sub: `speaking for ${d.head.name} (human head)`, color: d.color, emoji: d.emoji }
+      : { name: d.head.name, sub: `${d.head.title} · ${d.name}`, color: d.color, emoji: d.emoji }
     : { name: "Former department", sub: "", color: "#888", emoji: "🏚️" };
 }
 

@@ -4,7 +4,7 @@ import { fmtUsd } from "../../shared/harness";
 import { depState, wouldCycle } from "../../shared/queue";
 import { api } from "../game/api";
 import { approveAll, decideTool, patchActionLinks, reviseAction, setActionStatus } from "../game/director";
-import { setState, toast, useStore } from "../game/store";
+import { setState, toast, upsertAction, useStore } from "../game/store";
 import { Markdown } from "./Markdown";
 import { ShortlistCard } from "./Hiring";
 
@@ -154,6 +154,7 @@ export function ActionCard({ a, compact, reorder }: { a: Action; compact?: boole
       {(a.status === "done" || a.status === "review") && a.signoff && (
         <div className="action-brief signoff">“{a.signoff}” <span className="muted">· {dept?.head.name ?? "Head"}</span></div>
       )}
+      {(a.status === "done" || a.status === "review") && <Approvals a={a} compact={compact} />}
       {a.status === "failed" && a.error && <div className="action-brief warn">{a.error}</div>}
       {!compact && calls.length > 0 && (
         <div className="toolcalls">
@@ -348,6 +349,7 @@ export function DeliverableViewer() {
             </ul>
           </div>
         )}
+        <Approvals a={a} />
         <div className="doc-body">
           <Markdown text={a.deliverable} />
         </div>
@@ -373,6 +375,52 @@ export function DeliverableViewer() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Heads who must approve a deliverable before it reaches the CEO (cross-department standing orders). */
+export function Approvals({ a, compact }: { a: Action; compact?: boolean }) {
+  const company = useStore((s) => s.company);
+  const [note, setNote] = useState("");
+  if (!a.approvals?.length) return null;
+  const decide = async (deptId: string, approve: boolean) => {
+    try {
+      upsertAction(await api.approveAction(a.id, deptId, approve, note.trim() || undefined));
+      setNote("");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const all = a.approvals.every((x) => x.status === "approved");
+  const askAi = async (deptId: string) => {
+    try {
+      upsertAction(await api.aiApprove(a.id, deptId));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div className={`approvals ${all ? "ok" : "held"}`}>
+      <div className="approvals-head">{all ? "✔ Approved by every head before it reached the CEO" : "⏸️ Waiting on head approval before it reaches the CEO"}</div>
+      {a.approvals.map((x) => {
+        const d = company?.departments.find((dd) => dd.id === x.deptId);
+        return (
+          <div key={x.deptId} className={`approval ${x.status}`}>
+            <span>{x.status === "approved" ? "✅" : x.status === "changes" ? "↩️" : "⏳"}</span> <b>{x.head}</b>{" "}
+            <span className="muted small">{d ? `${d.emoji} ${d.name}` : ""}</span>
+            {!compact && x.note && <div className="muted small approval-note">“{x.note}”</div>}
+            {x.status !== "approved" && (
+              <span className="approval-btns">
+                {d && d.head.kind !== "human" && <button className="btn small" title="The AI head reviews it now" onClick={() => askAi(x.deptId)}>🤖 Ask {x.head.split(" ")[0]} to review</button>}
+                <button className="btn small primary" title={d?.head.kind === "human" ? `Record ${x.head.split(" ")[0]}'s approval (they're human)` : "Approve on their behalf"} onClick={() => decide(x.deptId, true)}>{d?.head.kind === "human" ? "👤 " : ""}Approve for {x.head.split(" ")[0]}</button>
+                {!compact && <button className="btn small ghost" onClick={() => decide(x.deptId, false)}>Send back</button>}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      {!compact && !all && <input className="approval-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional note from the head…" />}
     </div>
   );
 }

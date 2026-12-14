@@ -71,6 +71,71 @@ Right-click a department on the floor → **＋ Add agent**: name, specialty/rol
 - Emails they draft go out **from their address** (still sandboxed, still approval-gated).
 - Avatars show on their desk, in the team list and on their card.
 
+## Human team members and handoffs
+
+Right-click a department → **＋ Add team member (AI or human)** and pick 🤖 AI agent or 👤 Human first.
+
+- **AI agent:** the setup described above (specialty, email, avatar, seniority = model, workplace & communication).
+- **Human:**
+  - Fields: job title, email, avatar, **responsibilities** (one per line), **skills**, working hours, **the AI tool they use**, and how they like work handed over.
+  - Supported tools: ChatGPT, Claude, Microsoft 365 Copilot, Gemini, GitHub Copilot, Cursor, other, or none.
+  - Humans never get AI work.
+- **Handoffs:** AI teammates hand work to humans as a cover note plus content written for that person's tool.
+
+| Tool | What the handoff looks like |
+|---|---|
+| ChatGPT | Markdown role / context / task / done when / format |
+| Claude | XML-tagged context, task and constraints |
+| Copilot | Goal / context / source / expectations, pointing it at their Outlook, Teams and files |
+| Gemini | Persona / task / context / format |
+| GitHub Copilot, Cursor | A coding task with acceptance criteria |
+| No tool | A plain brief and checklist |
+
+- **Automatic:** when an AI teammate delivers work that touches a human's responsibilities, they hand over the next step (📤 on the desk, an inbox notice, and a line in Relay's report).
+- **Manual:** the human's card → **📤 Handoffs** → pick the AI teammate, say what's needed, then **Prepare handoff**.
+- **Using a handoff:** 📋 Copy, *Open in ChatGPT/Claude* (prefilled), or ✉ Email it. **Mark done** with what came back; the department remembers the result for follow-ups.
+- The human's card shows handoffs open, done and average turnaround.
+
+## Wiring a team: reports to, companions, AI or human head
+
+### 🔌 Wiring board
+
+Open it from the HUD (🔌 *wired*), a department's right-click menu (**🔌 Wire the team**), or **🔌 Wiring** in the department panel.
+
+- One tab per department: you (CEO) at the top, the head, then the team laid out by who they report to.
+- **Solid arrows** = reports to (faint dotted = the default line to the head). **Dashed gold 🔗** = companions.
+- **Drag** from a person's ● plug onto someone, then pick *reports to* or *pair*. Invalid moves (loops, vacant seats, the head away from the CEO) are refused.
+- **Click a wire** to see what it does to the work (who escalates where, who peer-reviews, who gets the next step), and **✂ Cut** it.
+- Double-click a person to open their card. Every change lands in the audit log.
+
+Or set the same fields on the **Team** page of the add/edit form:
+
+- **Reports to:** the head (default), a teammate, or the CEO. Escalations go there. When that person is human, the escalation also reaches them as a handoff ("Decide: …"). Loops are refused.
+- **Companion:** any teammate or the head, AI or human. Pairs are mutual and show as 🔗 on the desks and in the team list.
+
+| The agent's companion is… | What happens |
+|---|---|
+| 🤖 an AI agent | It **peer-reviews** the agent's work against the brief (one rework if it falls short) before sign-off |
+| 👤 a human | They get the agent's **next step after every delivery**, written for their AI tool |
+
+- **Head, AI or human:** right-click the department → **👔 Head … · edit**, or ✏️ Edit head in the panel.
+- **Human head:**
+  - An **AI desk** speaks for them on the floor and in the comms log. It prepares the work but never decides for them.
+  - Work with no other human to go to reaches them as a **"Review and sign off"** handoff.
+  - Escalations to them arrive as handoffs too.
+  - Their card shows their handoffs.
+- Delivery handoffs go to one person, in this order: the assignee's human companion, then the human whose responsibilities the work touches, then a human head.
+
+## Agents that communicate like your team
+
+Pitch, demo script and pilot plan: [docs/POC.md](docs/POC.md).
+
+- **Workplace** (agent form → Workplace & communication): working hours and time zone, first-response SLA, languages, tone, signature with optional AI disclosure, and a playbook of the client's SOPs.
+- **Conversations** (person card → 📨 Conversations): simulate an inbound email or chat; the agent replies from the playbook, signs it, and escalates refunds, discounts, legal, cancellations and data requests to their manager.
+- **Trust ladder:** Shadow (every reply approved) → Assisted (routine replies go out, sensitive ones wait) → Autonomous (only escalations wait). Outside working hours, replies are held until the shift starts.
+- **QA scorecard** on every reply, and **corrections**: supervisor edits are stored and reused in later replies.
+- **Guardrail:** a reply that tells a contact they're talking to a person is refused, whoever wrote it.
+
 ## Parallel work
 
 Everything ready in the queue goes out together: Zippy hands each order to its department, the departments produce **at the same time** (one order per department, up to 4 at once), then Zippy collects sign-offs and reports once. Orders split on `;` or new lines are independent (parallel); `then` makes the next part wait for the previous one.

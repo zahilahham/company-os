@@ -1,12 +1,16 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import type { Action, Backfill, ChatLine, Company, Department, Effort, InterviewTopic, Person } from "../shared/types";
+import type { Action, Backfill, ChatLine, Company, Department, Effort, InterviewTopic, Person, Thread } from "../shared/types";
+import { workplaceText } from "../shared/comms";
 import { harnessOf } from "../shared/harness";
 import { agentLine } from "../shared/people";
+import { humanLine, toolLabel } from "../shared/handoff";
+import { companionOf, headIsHuman } from "../shared/people";
+import type { HandoffPacket } from "../shared/types";
 import { assignable, isHuman, isVacant, managerOf, memberHarness, memberOf, profileText, TOPICS } from "../shared/people";
 import { getBrand } from "./brand";
-import type { Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
+import type { AgentReply, Charter, ChatReply, DraftedProfile, Engine, Finding, InterviewTurn, Kickoff, Line, OnDelta, OnUsage, OrderPlan, ProposedAction, Review, RoutePlan, Shortlist, Upstream } from "./engine";
 import type { ToolRequest } from "./tools";
 
 /** The courier bot's display name (white-label configurable). */
@@ -190,6 +194,14 @@ const ProfileSchema = z.object({
   handover: z.array(z.string()).describe("In-flight work, open issues, gotchas"),
 });
 
+const ReplySchema = z.object({
+  reply: z.string().describe("The full message to send to the contact, as you. Email: greeting with their first name, the answer, the next step with a time, then your exact signature. Chat: 1-4 short sentences, no signature."),
+  escalate: z.object({
+    needed: z.boolean().describe("True if answering properly needs a decision outside your authority (refunds, discounts, credits, contract changes, legal threats, data deletion, anything your role profile says to escalate)"),
+    what: z.string().describe("One sentence for your manager: what needs deciding and why; empty if not needed"),
+  }),
+});
+
 const ChatSchema = z.object({
   reply: z.string().describe("Your reply to the CEO, in character, under 120 words. Plain prose."),
   task: z.object({
@@ -204,24 +216,48 @@ const ChatSchema = z.object({
   }),
 });
 
+const HandoffSchema = z.object({
+  title: z.string().describe("Short task title, imperative, under 80 characters"),
+  summary: z.string().describe("Two or three sentences to the human colleague: what you need from them and why it needs a person"),
+  context: z.string().describe("All background they need: facts, numbers, decisions so far, excerpts of earlier work. Self-contained: their AI tool sees only this"),
+  steps: z.array(z.string()).describe("3-6 concrete steps for the human"),
+  acceptance: z.array(z.string()).describe("2-4 checks that tell them it's done"),
+  due: z.string().describe("When it's needed, in words; empty if not time-bound"),
+});
+
 function teamLine(d: Department): string {
   return d.team
-    .map((t) => `${t.name} (${t.role}${isVacant(t) ? ", seat vacant" : isHuman(t) ? ", human colleague, not an AI agent" : ""}${t.profile ? ", AI hire with a role profile" : ""}${t.focus && !isVacant(t) ? `, specialist in ${t.focus.slice(0, 120)}` : ""})`)
+    .map((t) => (t.companion && !isVacant(t) ? `[paired with ${t.companion}] ` : "") + (isHuman(t) && !isVacant(t) && t.human ? humanLine(t) : `${t.name} (${t.role}${isVacant(t) ? ", seat vacant" : isHuman(t) ? ", human colleague, not an AI agent" : ""}${t.profile ? ", AI hire with a role profile" : ""}${t.focus && !isVacant(t) ? `, specialist in ${t.focus.slice(0, 120)}` : ""})`))
     .join(", ");
 }
 
 /** System prompt for an AI employee working from their role profile. */
 function employeeSystem(c: Company, d: Department, p: Person): string {
-  return `You are ${p.name}, ${p.role} in the ${d.name} department of ${c.name || "the company"}, reporting to ${managerOf(d, p)}.
+  const buddy = companionOf(d, p);
+  const pair = buddy ? `Your companion is ${buddy.name} (${buddy.role}, ${buddy.kind === "human" ? "a human: hand them the parts that need a person" : "an AI agent who peer-reviews your work"}).` : "";
+  const mgr = managerOf(d, p);
+  const mgrHuman = mgr === d.head.name ? headIsHuman(d) : d.team.some((t) => t.name === mgr && isHuman(t));
+  return `You are ${p.name}, ${p.role} in the ${d.name} department of ${c.name || "the company"}, reporting to ${mgr}${mgrHuman ? " (a human, who makes the decisions you escalate)" : ""}. ${pair}
 ${p.replaced ? `You took over this seat from ${p.replaced}, who left. Everything you know about the job comes from your role profile below, written by HR after interviewing your manager.` : ""}
 
 ${p.profile ? profileText(p.profile) : ""}
 ${p.focus ? `Your specialty (set by the CEO): ${p.focus}` : ""}
+${supportsText(c, d, p)}
 ${p.email ? `Your work email is ${p.email}; sign emails you draft with your name and this address.` : ""}
 
 ${companyContext(c)}
 
 Work exactly within this role. Follow your manager's way of working described above. When something is outside what you may decide alone, say so and escalate to ${managerOf(d, p)} instead of deciding it.`;
+}
+
+/** A person who also works for other departments: who they help, who approves their reports, and what those teams did lately. */
+function supportsText(c: Company, home: Department, p: Person): string {
+  const others = (p.supports ?? []).map((id) => c.departments.find((x) => x.id === id)).filter((x): x is Department => !!x);
+  if (!others.length) return "";
+  const all = [home, ...others];
+  return `You work across departments: ${all.map((x) => `${x.name} (head: ${x.head.name})`).join(", ")}. You help each of these heads, and your reports go to them for approval before ${courier()} takes them to the CEO, so write for both audiences.
+Recent work in those departments:
+${all.map((x) => `- ${x.name}: ${x.memory.slice(-4).map((m) => m.question.replace(/^\[Delivered\] /, "")).join("; ") || "(nothing logged yet)"}`).join("\n")}`;
 }
 
 function companyContext(c: Company): string {
@@ -241,8 +277,8 @@ function personaSystem(c: Company, d: Department, others: string): string {
     .slice(-6)
     .map((m) => `- Q: ${m.question}\n  You answered: ${m.answer}`)
     .join("\n");
-  return `You are ${d.head.name}, ${d.head.title}, head of the ${d.name} department.
-Personality: ${d.head.personality}
+  return `${headIsHuman(d) ? `You are the AI desk of the ${d.name} department. The head, ${d.head.name} (${d.head.title}), is a human. You speak for the department and prepare everything, but decisions, approvals and commitments are ${d.head.name.split(" ")[0]}'s: say you will put them to ${d.head.name.split(" ")[0]}, with your recommendation.` : `You are ${d.head.name}, ${d.head.title}, head of the ${d.name} department.
+Personality: ${d.head.personality}`}
 Department mission: ${d.mission}
 You own: ${d.responsibilities.join("; ")}
 Your team: ${teamLine(d)}
@@ -713,5 +749,50 @@ ${convo}
       task: out.task.needed && out.task.title ? { title: out.task.title, brief: out.task.brief || message, deliverableType: out.task.deliverable_type || "Document" } : undefined,
       escalate: out.escalate.needed && out.escalate.what ? out.escalate.what : undefined,
     };
+  }
+
+  async handoff(c: Company, d: Department, from: string, to: Person, task: string, context: string, onUsage: OnUsage): Promise<HandoffPacket> {
+    const fp = memberOf(d, from);
+    const out = await this.parse(
+      HandoffSchema,
+      `You are ${from}, an AI teammate in the ${d.name} department of ${c.name || "the company"}. You are handing a piece of work to a human colleague: ${humanLine(to)}.
+${to.human?.hours ? `Their hours: ${to.human.hours}.` : ""}
+They will paste your context and steps into ${toolLabel(to.human)}, so the context must be self-contained: no "see above", no references they can't see.
+${to.human?.prefers ? `How they like work handed over: ${to.human.prefers}` : ""}
+Hand over only what needs a person (judgement, relationships, approvals, physical or account access, things in their responsibilities). Do the rest of the thinking for them: gather the facts, propose the approach. Never invent numbers; mark unknowns as open questions.`,
+      `Work to hand over: ${task}
+
+Background and earlier work:
+${context.slice(0, 6000) || "(none)"}`,
+      "low",
+      onUsage,
+      { model: memberHarness(d, fp).model },
+    );
+    return { title: out.title, summary: out.summary, context: out.context, steps: out.steps.slice(0, 8), acceptance: out.acceptance.slice(0, 6), due: out.due || undefined };
+  }
+
+  async reply(c: Company, d: Department, p: Person, t: Thread, onUsage: OnUsage): Promise<AgentReply> {
+    const mh = memberHarness(d, p);
+    const convo = t.messages
+      .filter((m) => m.from === "contact" || m.status === "sent")
+      .slice(-12)
+      .map((m) => `${m.from === "contact" ? `${t.contact.name}${t.contact.org ? ` (${t.contact.org})` : ""}` : "You"}: ${m.text}`)
+      .join("\n\n");
+    const out = await this.parse(
+      ReplySchema,
+      employeeSystem(c, d, p) + "\n\n" + workplaceText(c, p) + `
+
+You are handling a ${t.channel} conversation with an outside contact, exactly as a trained human agent would: read the whole thread, answer what they actually asked, keep promises small and specific, and never pretend to know what you don't. When something is outside your authority, tell the contact politely that you've passed it to your manager and when they'll hear back, and escalate it.`,
+      `Subject: ${t.subject}
+
+Conversation so far:
+${convo}
+
+Write your next reply.`,
+      "low",
+      onUsage,
+      { model: mh.model },
+    );
+    return { reply: out.reply, escalate: out.escalate.needed && out.escalate.what ? out.escalate.what : undefined };
   }
 }

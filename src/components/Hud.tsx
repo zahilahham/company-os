@@ -1,6 +1,7 @@
 import { fmtUsd } from "../../shared/harness";
 import { companyMonthSpend, policyOf } from "../../shared/ops";
 import { openOffice } from "./Office";
+import { openWiring } from "./Wiring";
 import { BrandMark } from "../game/brand";
 import { setState, useStore } from "../game/store";
 
@@ -52,6 +53,9 @@ export function Hud() {
         <div className="stat clickable" onClick={() => openOffice("schedules")} title="Standing orders: recurring work your teams do without being asked">
           <span>🗓️</span><b>{standing}</b><small>standing</small>
         </div>
+        <button className="stat clickable wiring-btn" onClick={() => openWiring()} title="Wiring: who reports to whom and who works in pairs. Drag to rewire.">
+          <span>🔌</span><b>{company?.departments.reduce((n, d) => n + d.team.filter((t) => t.status !== "vacant" && ((t.reportsTo && t.reportsTo !== d.head.name) || t.companion)).length, 0) ?? 0}</b><small>wired</small>
+        </button>
         <button className="stat clickable office-btn" onClick={() => openOffice("inbox")} title="CEO office: inbox, standing orders, finance, policies, audit log">
           <span>👑</span><small>Office</small>
           {unread > 0 && <em className="badge">{unread}</em>}

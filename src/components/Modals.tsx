@@ -7,6 +7,7 @@ import { HireModal } from "./Hiring";
 import { Office } from "./Office";
 import { BackfillModal, PersonModal } from "./People";
 import { AgentModal } from "./Agents";
+import { WiringModal } from "./Wiring";
 import { api } from "../game/api";
 import { getState, setState, toast, useStore } from "../game/store";
 
@@ -76,6 +77,7 @@ export function Modals() {
   if (modal === "backfill") return <BackfillModal />;
   if (modal === "person") return <PersonModal />;
   if (modal === "agent") return <AgentModal />;
+  if (modal === "wiring") return <WiringModal />;
   return null;
 }
 

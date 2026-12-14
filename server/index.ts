@@ -2,8 +2,12 @@ import express from "express";
 import crypto from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
-import type { Action, ActionStatus, AskRequest, Backfill, Cadence, Company, Department, Harness, Hire, MissionEvent, Person, Policy, QaResult, RunRequest, Schedule, Seniority, ServerInfo, Speaker, ToolCall } from "../shared/types";
+import type { Action, ActionStatus, AskRequest, Backfill, Cadence, Company, Department, Harness, Hire, MissionEvent, Person, Policy, QaResult, RunRequest, Schedule, Seniority, ServerInfo, Speaker, Thread, ThreadMsg, ToolCall } from "../shared/types";
 import { cleanAvatar, cleanEmail, MAX_SEATS } from "../shared/people";
+import { cleanHuman, matchHuman, toolLabel } from "../shared/handoff";
+import { companionOf, headAsPerson, headIsHuman, isHead, personIn } from "../shared/people";
+import type { Handoff } from "../shared/types";
+import { availability, cleanWorkplace, isSensitive, modeOf, scoreReply, TRUST, workplaceOf } from "../shared/comms";
 import { assignable, emptyProfile, isHuman, isVacant, managerOf, memberHarness, memberOf, MUST_COVER, ONBOARDING, sanitizeProfile } from "../shared/people";
 import type { Engine, Finding, Line, OnUsage, ProposedAction, Upstream, Usage } from "./engine";
 import { costUsd, DEFAULT_HARNESS, fmtUsd, harnessForSeniority, harnessOf, modelInfo, sanitizeHarness, seniorityOf, SENIORITY } from "../shared/harness";
@@ -188,6 +192,10 @@ app.delete("/api/departments/:id", (req, res) => {
   const dropped = c.schedules.filter((s) => s.deptId === req.params.id).length;
   c.schedules = c.schedules.filter((s) => s.deptId !== req.params.id);
   for (const b of c.backfills) if (b.deptId === req.params.id && b.status !== "onboarded") b.status = "cancelled";
+  // Nobody works for, or waits on approval from, a team that no longer exists.
+  for (const x of c.departments) for (const t of x.team) if (t.supports?.includes(req.params.id)) t.supports = t.supports.filter((id) => id !== req.params.id).length ? t.supports.filter((id) => id !== req.params.id) : undefined;
+  for (const s of c.schedules) if (s.approvers?.includes(req.params.id)) s.approvers = s.approvers.filter((id) => id !== req.params.id);
+  for (const a of c.actions) if (a.approvals?.some((x) => x.deptId === req.params.id && x.status !== "approved")) decideApproval(a, req.params.id, true, "Department closed; approval no longer needed.", "System");
   if (d) audit({ actor: "CEO", kind: "dissolve", text: `Dissolved ${d.name}${dropped ? ` and cancelled its ${dropped} standing order${dropped > 1 ? "s" : ""}` : ""}.`, deptId: d.id });
   save();
   res.json({ ok: true });
@@ -414,7 +422,7 @@ app.post("/api/actions/:id/tools/:callId", async (req, res) => {
     next = regated.status === "blocked" ? { ...call, status: "blocked", reason: regated.reason } : await execute(next, dept);
   }
   a.toolCalls = a.toolCalls!.map((t) => (t.id === call.id ? next : t));
-  if (a.status === "review" && !a.toolCalls.some((t) => t.status === "needs_approval")) a.status = "done";
+  if (a.status === "review" && !a.toolCalls.some((t) => t.status === "needs_approval") && !heldBy(a).length) a.status = "done";
   audit({
     actor: "CEO",
     kind: approve ? "approve" : "reject",
@@ -433,9 +441,88 @@ app.post("/api/actions/:id/tools/:callId", async (req, res) => {
   res.json(a);
 });
 
+/** Approvals still missing on a deliverable (heads who haven't approved yet). */
+function heldBy(a: Action) {
+  return (a.approvals ?? []).filter((x) => x.status !== "approved");
+}
+
+/** Record one head's decision; when every head has approved, the report goes to the CEO. */
+function decideApproval(a: Action, deptId: string, approve: boolean, note: string, actor: string) {
+  const c = getCompany();
+  const ap = a.approvals?.find((x) => x.deptId === deptId);
+  if (!ap) return;
+  const d = c.departments.find((x) => x.id === deptId);
+  if (d) ap.head = d.head.name;
+  ap.status = approve ? "approved" : "changes";
+  ap.note = note || (approve ? "Approved." : "Needs changes.");
+  ap.at = new Date().toISOString();
+  audit({ actor, kind: "qa", text: `${ap.head} ${approve ? "approved" : "sent back"} "${a.title}"${actor === "CEO" ? " (recorded by the CEO)" : ""}.`, deptId, actionId: a.id });
+  for (const item of c.inbox) if (item.kind === "approval" && item.actionId === a.id && item.deptId === deptId) item.read = true;
+  const done = !heldBy(a).length;
+  if (done && a.status === "review" && !(a.toolCalls ?? []).some((t) => t.status === "needs_approval")) a.status = "done";
+  if (done || !approve) finishScheduled(a);
+}
+
+/** Approve or send back a deliverable for a head (a human head's decision, recorded in the app). */
+app.post("/api/actions/:id/approvals/:deptId", (req, res) => {
+  const c = getCompany();
+  const a = c.actions.find((x) => x.id === req.params.id);
+  const ap = a?.approvals?.find((x) => x.deptId === req.params.deptId);
+  if (!a || !ap) return res.status(404).json({ error: "No such approval" });
+  if (a.status === "working") return res.status(409).json({ error: "It's being reworked right now. Try again when it's back." });
+  if (ap.status === "approved" && req.body?.approve !== false) return res.json(a);
+  decideApproval(a, ap.deptId, req.body?.approve !== false, String(req.body?.note ?? "").trim().slice(0, 600), "CEO");
+  save();
+  changed();
+  res.json(a);
+});
+
+/** An AI head reviews a deliverable that is waiting for them (e.g. the head was human and is now an AI agent). */
+async function aiApprove(a: Action, deptId: string) {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === deptId);
+  const ap = a.approvals?.find((x) => x.deptId === deptId);
+  if (!d || !ap || ap.status === "approved" || headIsHuman(d) || !a.deliverable) return;
+  const usage = meter(d, a, () => {});
+  const rv = await engine.review(c, d, a, a.deliverable, usage);
+  const note = rv.pass ? await engine.signoff(c, d, a, a.assignee ?? "the team", a.deliverable, () => {}, usage) : rv.fix;
+  decideApproval(a, deptId, rv.pass, note, d.name);
+  save();
+  changed();
+}
+
+app.post("/api/actions/:id/approvals/:deptId/ai", async (req, res) => {
+  const c = getCompany();
+  const a = c.actions.find((x) => x.id === req.params.id);
+  const d = c.departments.find((x) => x.id === req.params.deptId);
+  if (!a || !d || !a.approvals?.some((x) => x.deptId === d.id)) return res.status(404).json({ error: "No such approval" });
+  if (headIsHuman(d)) return res.status(400).json({ error: `${d.head.name} is human: their approval has to come from them.` });
+  try {
+    await aiApprove(a, d.id);
+    res.json(a);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/** Keep every standing order a person owns in step with who they work for: each supported head approves. */
+function syncApprovers(d: Department, p: Person, before: string[]) {
+  const c = getCompany();
+  const now = p.supports ?? [];
+  const removed = before.filter((id) => !now.includes(id));
+  for (const s of c.schedules) {
+    if (s.deptId !== d.id || s.assignee !== p.name) continue;
+    const kept = (s.approvers ?? []).filter((id) => !removed.includes(id));
+    const next = now.length ? [...new Set([d.id, ...kept, ...now])] : kept.filter((id) => id !== d.id || kept.length > 1);
+    s.approvers = next.length ? next : undefined;
+  }
+}
+
 app.post("/api/actions/clear", (_req, res) => {
   const c = getCompany();
-  c.actions = c.actions.filter((a) => a.status !== "dismissed" && a.status !== "done" && a.status !== "failed");
+  const tracked = new Set(c.schedules.map((s) => s.basedOn).filter(Boolean));
+  c.actions = c.actions.filter((a) => tracked.has(a.id) || (a.status !== "dismissed" && a.status !== "done" && a.status !== "failed"));
   save();
   res.json(c.actions);
 });
@@ -750,15 +837,18 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       const first = dept.head.name.split(" ")[0];
       if (jobs.length > 1) send({ type: "walk", to: dept.id });
 
-      // Proof of done: the head checks the work against the brief, and sends it back once if it falls short.
+      // Proof of done: the head (or the assignee's AI companion, as a peer review) checks the work against the brief, and sends it back once if it falls short.
       let qa: QaResult | undefined;
+      const doer = memberOf(dept, assignee);
+      const peer = doer ? companionOf(dept, doer) : undefined;
+      const reviewer = peer && peer.kind !== "human" ? peer.name : headIsHuman(dept) ? `${dept.name} AI desk` : dept.head.name;
       if (policy.qaReview) {
         let rv = await engine.review(c, dept, a, deliverable, usage);
         let reworks = 0;
         if (!rv.pass && !budgetBlock(c, dept)) {
           await say(head, staff, instant(`${assignee.split(" ")[0]}, not yet. ${rv.fix}`));
           const keep = { feedback: a.feedback, deliverable: a.deliverable };
-          a.feedback = `${dept.head.name}'s quality review: ${rv.fix}`;
+          a.feedback = `${reviewer}'s ${peer && reviewer === peer.name ? "peer" : "quality"} review: ${rv.fix}`;
           a.deliverable = deliverable;
           send({ type: "work_start", actionId: a.id, deptId: dept.id, assignee, title: `Rework: ${a.title}` });
           try {
@@ -773,11 +863,11 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
           reworks = 1;
           rv = await engine.review(c, dept, a, deliverable, usage);
         }
-        qa = { pass: rv.pass, checks: rv.checks, reworks, reviewer: dept.head.name };
+        qa = { pass: rv.pass, checks: rv.checks, reworks, reviewer };
         audit({
           actor: dept.name,
           kind: "qa",
-          text: `${dept.head.name} ${rv.pass ? "passed" : "flagged"} "${a.title}" (${rv.checks.filter((x) => x.met).length}/${rv.checks.length} checks${reworks ? ", after 1 rework" : ""}).`,
+          text: `${reviewer} ${rv.pass ? "passed" : "flagged"} "${a.title}" (${rv.checks.filter((x) => x.met).length}/${rv.checks.length} checks${reworks ? ", after 1 rework" : ""}).`,
           deptId: dept.id,
           actionId: a.id,
         });
@@ -789,6 +879,12 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       const member = memberOf(dept, assignee);
       a.model = memberHarness(dept, member).model;
       a.qa = qa;
+      // Cross-department sign-off: every head on the standing order approves before the CEO sees it.
+      if (a.approvals?.length) {
+        deliverable = await approvalChain(c, a, dept, assignee, upstream, deliverable, workUsage, io);
+        a.deliverable = deliverable;
+      }
+      const held = (a.approvals ?? []).filter((x) => x.status !== "approved");
       if (member?.onboarding) {
         // Onboarding checklist: the first-week plan, then the first real task.
         const i = /first-week plan/i.test(a.deliverableType) ? 2 : a.scheduleId ? -1 : 3;
@@ -825,7 +921,7 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
       const pending = calls.filter((t) => t.status === "needs_approval");
       const blockedCalls = calls.filter((t) => t.status === "blocked");
 
-      a.status = pending.length ? "review" : "done";
+      a.status = pending.length || held.length ? "review" : "done";
       a.doneAt = new Date().toISOString();
       if (isRevision) a.revisions += 1;
       a.feedback = undefined;
@@ -839,11 +935,18 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
         notify({ kind: "approval", title: `✋ ${dept.name} needs your OK`, body: pending.map(describe).join("\n"), deptId: dept.id, actionId: a.id });
       }
       finishScheduled(a);
+      if (!isRevision) {
+        const h = await autoHandoff(c, dept, a, assignee).catch((e) => (console.error(e), undefined));
+        if (h) report.push(`📤 ${assignee} handed the next step to **${h.to}** (human), written for ${toolLabel(memberOf(dept, h.to)?.human)}.`);
+      }
 
       const kind = a.deliverableType.toLowerCase();
       const cost = a.costUsd ? ` Cost: ${fmtUsd(a.costUsd)} on ${a.model}.` : "";
       const qaNote = qa ? (qa.pass ? ` ✔ Passed ${first}'s review${qa.reworks ? " after one rework" : ""}.` : ` ⚠️ Didn't fully pass ${first}'s review: check the flagged items.`) : ` ${first} signed off.`;
       report.push(`📄 Delivered: **${a.title}**, ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} by ${assignee}${member?.profile ? " (AI hire)" : ""} (${dept.name}).${qaNote}${cost}`);
+      if (a.approvals?.length) report.push(held.length
+        ? `⏸️ Held before it reaches you: ${held.map((x) => (x.status === "pending" ? `waiting for ${x.head}` : `${x.head} asked for changes (${x.note})`)).join("; ")}.`
+        : `✔ Approved by ${a.approvals.map((x) => x.head).join(" and ")} before it came to you.`);
       if (pending.length) report.push(`✋ Needs your OK before anything happens: ${pending.map(describe).join("; ")}. Approve or reject it on the Actions board.`);
       if (blockedCalls.length) report.push(`⛔ Blocked by guardrails: ${blockedCalls.map((t) => `${describe(t)} (${t.reason})`).join("; ")}`);
     } catch (err) {
@@ -860,6 +963,71 @@ async function runPipeline(c: Company, batch: Action[], later: Action[], io: IO,
   changed();
 }
 
+/** The heads listed on a standing order review the deliverable in turn (Zippy walks it to each office).
+ *  AI heads review it against the brief and can send it back once; human heads approve it on the Actions board. */
+async function approvalChain(c: Company, a: Action, home: Department, assignee: string, upstream: Upstream[], deliverable: string, workUsage: OnUsage, io: IO): Promise<string> {
+  const { say, send, tick } = io;
+  const relay: Speaker = { kind: "relay" };
+  const staff: Speaker = { kind: "staff", deptId: home.id, name: assignee };
+  const who = assignee.split(" ")[0];
+  for (const ap of a.approvals ?? []) {
+    const d = c.departments.find((x) => x.id === ap.deptId);
+    ap.at = new Date().toISOString();
+    if (!d) {
+      ap.status = "approved";
+      ap.note = "Department no longer exists; skipped.";
+      continue;
+    }
+    ap.head = d.head.name;
+    if (headIsHuman(d)) {
+      ap.status = "pending";
+      ap.note = undefined;
+      notify({ kind: "approval", title: `✋ ${d.head.name} needs to approve "${a.title}"`, body: `${assignee}'s report waits for ${d.head.name.split(" ")[0]} before it goes to the CEO.`, deptId: d.id, actionId: a.id });
+      continue;
+    }
+    if (d.id === home.id) {
+      ap.status = "approved";
+      ap.note = a.signoff;
+      continue;
+    }
+    const head: Speaker = { kind: "head", deptId: d.id };
+    const first = d.head.name.split(" ")[0];
+    send({ type: "walk", to: d.id });
+    await say(relay, head, instant(`${first}, ${who}'s **${a.title}** needs your approval before I take it to the CEO.`));
+    const usage = meter(d, a, tick);
+    let rv = await engine.review(c, d, a, deliverable, usage);
+    if (!rv.pass && !budgetBlock(c, home)) {
+      await say(head, staff, instant(`${who}, not yet. ${rv.fix}`));
+      const keep = { feedback: a.feedback, deliverable: a.deliverable };
+      a.feedback = `${d.head.name} (${d.name}) reviewed it before approving: ${rv.fix}`;
+      a.deliverable = deliverable;
+      send({ type: "work_start", actionId: a.id, deptId: home.id, assignee, title: `Rework for ${first}: ${a.title}` });
+      try {
+        deliverable = await say(staff, head, (dd) => engine.produce(c, home, a, assignee, upstream, dd, workUsage), {
+          deliverable: { actionId: a.id, title: `${a.title} (rework for ${first})`, type: a.deliverableType },
+        });
+      } finally {
+        send({ type: "work_end", actionId: a.id });
+        a.feedback = keep.feedback;
+        a.deliverable = keep.deliverable;
+      }
+      rv = await engine.review(c, d, a, deliverable, usage);
+    }
+    if (rv.pass) {
+      ap.status = "approved";
+      ap.note = await say(head, relay, (dd) => engine.signoff(c, d, a, assignee, deliverable, dd, usage));
+    } else {
+      ap.status = "changes";
+      ap.note = rv.fix;
+      await say(head, relay, instant(`I can't approve this yet: ${rv.fix} Hold it until ${who} fixes it.`));
+    }
+    ap.at = new Date().toISOString();
+    audit({ actor: d.name, kind: "qa", text: `${d.head.name} ${ap.status === "approved" ? "approved" : "held back"} "${a.title}" by ${assignee}.`, deptId: d.id, actionId: a.id });
+  }
+  save();
+  return deliverable;
+}
+
 /** A standing order's action finished (or failed): update the schedule and put the report in the CEO's inbox. */
 function finishScheduled(a: Action) {
   if (!a.scheduleId) return;
@@ -870,8 +1038,15 @@ function finishScheduled(a: Action) {
     s.lastStatus = a.status === "failed" ? "failed" : a.status === "review" ? "review" : "done";
     s.lastActionId = a.id;
   }
+  const held = (a.approvals ?? []).filter((x) => x.status !== "approved");
   if (a.status === "failed") {
     notify({ kind: "failure", title: `⚠️ ${a.title} didn't run`, body: a.error, deptId: a.deptId, actionId: a.id });
+  } else if (held.length) {
+    // Not for the CEO yet: it reaches the inbox once every head has approved it.
+    const asked = held.filter((x) => x.status === "changes");
+    if (asked.length) notify({ kind: "escalation", title: `⏸️ ${a.title} is held`, body: asked.map((x) => `${x.head}: ${x.note}`).join("\n"), deptId: a.deptId, actionId: a.id });
+  } else if (a.approvals?.length) {
+    notify({ kind: "report", title: `${dept?.emoji ?? "📄"} ${a.title} · ✔ approved by ${a.approvals.map((x) => x.head.split(" ")[0]).join(" & ")}`, body: firstLines(a.deliverable ?? "", 3), deptId: a.deptId, actionId: a.id });
   } else {
     const flag = a.qa && !a.qa.pass ? " · ⚠️ review flags" : "";
     notify({ kind: "report", title: `${dept?.emoji ?? "📄"} ${a.title}${flag}`, body: firstLines(a.deliverable ?? "", 3), deptId: a.deptId, actionId: a.id });
@@ -892,6 +1067,12 @@ function firstLines(md: string, n: number) {
 // ---------------- standing orders (schedules) ----------------
 
 const CADENCE_IDS: Cadence[] = ["daily", "weekdays", "weekly", "monthly"];
+
+/** An owner who works for several teams gets every one of those heads as approvers by default. */
+function defaultApprovers(c: Company, deptId: string, assignee?: string): string[] | undefined {
+  const p = assignee ? c.departments.find((d) => d.id === deptId)?.team.find((t) => t.name === assignee) : undefined;
+  return p?.supports?.length ? [deptId, ...p.supports] : undefined;
+}
 
 function sanitizeSchedule(raw: Record<string, unknown>, base?: Schedule): Omit<Schedule, "id" | "createdAt" | "nextRunAt" | "runs"> | string {
   const c = getCompany();
@@ -919,6 +1100,10 @@ function sanitizeSchedule(raw: Record<string, unknown>, base?: Schedule): Omit<S
     lastActionId: base?.lastActionId,
     lastStatus: base?.lastStatus,
     assignee: raw.assignee === undefined ? base?.assignee : String(raw.assignee).trim().slice(0, 80) || undefined,
+    approvers: Array.isArray(raw.approvers)
+      ? [...new Set(raw.approvers.map(String).filter((id) => c.departments.some((d) => d.id === id)))]
+      : base?.approvers ?? defaultApprovers(c, deptId, raw.assignee === undefined ? base?.assignee : String(raw.assignee)),
+    basedOn: raw.basedOn === undefined ? base?.basedOn : c.actions.some((x) => x.id === raw.basedOn && x.deliverable) ? String(raw.basedOn) : undefined,
   };
 }
 
@@ -979,6 +1164,8 @@ function fileScheduled(s: Schedule): Action {
   const a = newAction({ deptId: s.deptId, title: s.title, brief: s.brief, deliverableType: s.deliverableType }, "queued", `Standing order · ${describeCadence(s)}`);
   a.scheduleId = s.id;
   if (s.assignee) a.assignTo = s.assignee;
+  if (s.basedOn && getCompany().actions.some((x) => x.id === s.basedOn && x.deliverable)) a.dependsOn = [s.basedOn];
+  if (s.approvers?.length) a.approvals = s.approvers.map((deptId) => ({ deptId, head: getCompany().departments.find((d) => d.id === deptId)?.head.name ?? "Head", status: "pending" as const }));
   s.lastRunAt = new Date().toISOString();
   s.runs += 1;
   save();
@@ -988,6 +1175,7 @@ function fileScheduled(s: Schedule): Action {
 /** Every 20 seconds: run standing orders that are due. One at a time, when the courier is free.
  *  If the server was off, a missed run happens once on start-up (no backlog storm). */
 async function schedulerTick() {
+  flushHeld();
   const c = getCompany();
   const now = new Date();
   const due = c.schedules.filter((s) => s.enabled && new Date(s.nextRunAt) <= now);
@@ -1055,6 +1243,13 @@ app.post("/api/departments/:id/people", (req, res) => {
   const bad = applyAgentFields(c, p, req.body ?? {});
   if (bad) return res.status(400).json({ error: bad });
   d.team.push(p);
+  if (typeof req.body?.companion === "string" && req.body.companion.trim()) {
+    const bad = setCompanion(d, p, req.body.companion.trim());
+    if (bad) {
+      d.team.pop();
+      return res.status(400).json({ error: bad });
+    }
+  }
   audit({ actor: "CEO", kind: "people", text: `Added ${name} (${role}, ${p.kind === "human" ? "human" : "AI"}${p.email ? `, ${p.email}` : ""}) to ${d.name}.`, deptId: d.id });
   save();
   changed();
@@ -1071,8 +1266,17 @@ function applyAgentFields(c: Company, p: Person, body: Record<string, unknown>):
   if (email !== undefined) p.email = email || undefined;
   if (avatar !== undefined) p.avatar = avatar || undefined;
   if (typeof body.focus === "string") p.focus = body.focus.trim().slice(0, 1500) || undefined;
+  const human = cleanHuman(body.human, p.human);
+  if (human) p.human = human;
   if (typeof body.seniority === "string" && SENIORITY.some((s) => s.level === body.seniority)) p.seniority = body.seniority as Seniority;
   if (body.seniority === "") p.seniority = undefined;
+  const wp = cleanWorkplace(body.workplace, workplaceOf(c, p));
+  if (wp === null) return "Working hours need at least one day and an end time after the start time.";
+  if (wp) p.workplace = wp;
+  if (typeof body.mode === "string" && TRUST.some((t) => t.mode === body.mode) && body.mode !== modeOf(p)) {
+    audit({ actor: "CEO", kind: "people", text: `Moved ${p.name} from ${modeOf(p)} to ${body.mode} mode.` });
+    p.mode = body.mode as Person["mode"];
+  }
   return "";
 }
 
@@ -1085,15 +1289,34 @@ app.patch("/api/departments/:id/people/:name", (req, res) => {
     p.status = "vacant";
     p.vacatedAt = new Date().toISOString();
     p.chat = undefined;
+    unpair(d, p.name);
     audit({ actor: "CEO", kind: "people", text: `${p.name} (${p.role}) left ${d.name}. Seat is open.`, deptId: d.id });
     notify({ kind: "alert", title: `🪑 ${d.name} is down one: ${p.role}`, body: `${p.name} left. People & HR can backfill the seat with an AI employee after a short interview.`, deptId: d.id });
   }
   if (body.kind === "human" || body.kind === "ai") p.kind = body.kind;
-  if (typeof body.reportsTo === "string") p.reportsTo = body.reportsTo.trim().slice(0, 60) || undefined;
+  if (typeof body.reportsTo === "string") {
+    const to = body.reportsTo.trim();
+    if (to && to !== "CEO" && (to === p.name || !personIn(d, to))) return res.status(400).json({ error: `${p.name} can only report to the head, a teammate or the CEO.` });
+    if (to && to !== "CEO" && personIn(d, to)?.reportsTo === p.name) return res.status(400).json({ error: `${to} already reports to ${p.name}; that would be a loop.` });
+    p.reportsTo = to && to !== d.head.name ? to : undefined;
+  }
+  if (typeof body.companion === "string") {
+    const bad = setCompanion(d, p, body.companion.trim());
+    if (bad) return res.status(400).json({ error: bad });
+  }
   if (typeof body.role === "string" && body.role.trim()) p.role = body.role.trim().slice(0, 60);
+  if (Array.isArray(body.supports)) {
+    const all = getCompany().departments;
+    const ids: string[] = [...new Set((body.supports as unknown[]).map(String))].filter((id) => id !== d.id && all.some((x) => x.id === id));
+    const before = p.supports ?? [];
+    p.supports = ids.length ? ids : undefined;
+    syncApprovers(d, p, before);
+    audit({ actor: "CEO", kind: "people", text: `${p.name} ${p.supports ? `also supports ${p.supports.map((id) => all.find((x) => x.id === id)?.name).join(", ")}` : "works for " + d.name + " only"}.`, deptId: d.id });
+  }
   const bad = applyAgentFields(getCompany(), p, body);
   if (bad) return res.status(400).json({ error: bad });
-  if (["email", "avatar", "focus", "seniority", "role"].some((k) => k in body)) audit({ actor: "CEO", kind: "people", text: `Updated ${p.name}'s profile (${["role", "email", "avatar", "focus", "seniority"].filter((k) => k in body).join(", ")}).`, deptId: d.id });
+  if ("companion" in body || "reportsTo" in body) audit({ actor: "CEO", kind: "people", text: `Wired ${p.name}: reports to ${managerOf(d, p)}${p.companion ? `, companion ${p.companion}` : ", no companion"}.`, deptId: d.id });
+  if (["email", "avatar", "focus", "seniority", "role", "workplace", "human"].some((k) => k in body)) audit({ actor: "CEO", kind: "people", text: `Updated ${p.name}'s profile (${["role", "email", "avatar", "focus", "seniority", "workplace", "human"].filter((k) => k in body).map((k) => (k === "human" ? "responsibilities, skills & AI tool" : k)).join(", ")}).`, deptId: d.id });
   if (Number.isInteger(body.onboardingIndex) && p.onboarding?.[body.onboardingIndex]) {
     const item = p.onboarding[body.onboardingIndex];
     item.done = !item.done;
@@ -1108,6 +1331,8 @@ app.delete("/api/departments/:id/people/:name", (req, res) => {
   const { c, d, p } = findPerson(req.params.id, req.params.name);
   if (!d || !p) return res.status(404).json({ error: "Person not found" });
   d.team = d.team.filter((x) => x !== p);
+  unpair(d, p.name);
+  for (const t of d.team) if (t.reportsTo === p.name) t.reportsTo = undefined;
   for (const s of c.schedules) if (s.deptId === d.id && s.assignee === p.name) s.assignee = undefined;
   audit({ actor: "CEO", kind: "people", text: `Removed the ${p.role} seat (${p.name}) from ${d.name}.`, deptId: d.id });
   save();
@@ -1331,6 +1556,7 @@ app.post("/api/departments/:id/people/:name/chat", async (req, res) => {
       const mgr = managerOf(d, p);
       notify({ kind: "escalation", title: `🙋 ${p.name} escalated to ${mgr}`, body: out.escalate, deptId: d.id });
       audit({ actor: d.name, kind: "people", text: `${p.name} escalated to ${mgr}: ${out.escalate}`, deptId: d.id });
+      void escalateToHuman(c, d, p, out.escalate, `The CEO wrote to ${p.name}: "${message}"`);
     }
     p.chat = [...history, mine, theirs].slice(-30);
     save();
@@ -1340,6 +1566,330 @@ app.post("/api/departments/:id/people/:name/chat", async (req, res) => {
     console.error(err);
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// ---------------- outside conversations: an AI agent handles a contact like a human agent would ----------------
+
+function findThread(id: string) {
+  const c = getCompany();
+  const t = (c.threads ?? []).find((x) => x.id === id);
+  const d = t && c.departments.find((x) => x.id === t.deptId);
+  const p = t && d?.team.find((x) => x.name === t.agent);
+  return { c, t, d, p };
+}
+
+const minsSince = (iso: string) => Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+
+/** Mark an agent message as gone out, and record the first-response time. */
+function markSent(t: Thread, m: ThreadMsg) {
+  m.status = "sent";
+  m.at = new Date().toISOString();
+  if (t.firstResponseMins === undefined) {
+    const firstIn = t.messages.find((x) => x.from === "contact");
+    if (firstIn) t.firstResponseMins = minsSince(firstIn.at);
+  }
+  if (t.status !== "escalated") t.status = "waiting";
+}
+
+/** The agent reads the thread and answers; the trust ladder decides whether it goes out or waits. */
+async function agentTurn(c: Company, d: Department, p: Person, t: Thread) {
+  const out = await engine.reply(c, d, p, t, meter(d, undefined, () => {}, memberHarness(d, p)));
+  const lastIn = [...t.messages].reverse().find((m) => m.from === "contact")?.text ?? "";
+  const qa = scoreReply(c, p, t, out.reply, !!out.escalate);
+  const m: ThreadMsg = { from: "agent", text: out.reply, at: new Date().toISOString(), qa, status: "draft", learned: out.learned };
+  const mode = modeOf(p);
+  const sensitive = isSensitive(lastIn);
+  if (out.escalate) {
+    m.escalated = out.escalate;
+    t.status = "escalated";
+    const mgr = managerOf(d, p);
+    notify({ kind: "escalation", title: `🙋 ${p.name} escalated a conversation to ${mgr}`, body: `${out.escalate} (thread: "${t.subject}")`, deptId: d.id });
+    audit({ actor: d.name, kind: "people", text: `${p.name} escalated "${t.subject}" (${t.contact.name}) to ${mgr}: ${out.escalate}`, deptId: d.id });
+    void escalateToHuman(c, d, p, out.escalate, `Conversation "${t.subject}" with ${t.contact.name}${t.contact.org ? ` (${t.contact.org})` : ""}:\n${t.messages.slice(-6).map((x) => `${x.from === "contact" ? t.contact.name : p.name}: ${x.text}`).join("\n\n")}`);
+  }
+  const send = mode === "autonomous" ? !out.escalate : mode === "assisted" ? !out.escalate && !sensitive && qa.score >= 80 : false;
+  if (!send) m.why = mode === "shadow" ? "Shadow mode: every reply waits for a supervisor." : out.escalate ? "Escalated: a supervisor checks the holding reply." : sensitive ? "Sensitive topic: a supervisor checks it." : `QA ${qa.score} is under 80.`;
+  t.messages.push(m);
+  if (send) {
+    if (availability(workplaceOf(c, p)).online) markSent(t, m);
+    else {
+      m.status = "held";
+      m.why = `Outside working hours: goes out at the start of ${p.name.split(" ")[0]}'s next shift.`;
+    }
+  }
+  if (!send) notify({ kind: "approval", title: `✉️ ${p.name} drafted a reply to ${t.contact.name}`, body: `"${t.subject}" · QA ${qa.score} · ${m.why}`, deptId: d.id });
+}
+
+/** Held replies go out when the agent's shift starts (called by the scheduler). */
+function flushHeld() {
+  const c = getCompany();
+  let n = 0;
+  for (const t of c.threads ?? []) {
+    const d = c.departments.find((x) => x.id === t.deptId);
+    const p = d?.team.find((x) => x.name === t.agent);
+    if (!p || !availability(workplaceOf(c, p)).online) continue;
+    for (const m of t.messages) if (m.status === "held") (markSent(t, m), n++);
+  }
+  if (n) (save(), changed());
+}
+
+/** A contact writes in (simulated): new thread, handled by one agent. */
+// ---------------- handoffs: AI teammates hand work to human colleagues, in the format their AI tool needs ----------------
+
+async function makeHandoff(c: Company, d: Department, from: string, to: Person, task: string, context: string, source: Handoff["source"], actionId?: string): Promise<Handoff> {
+  const fp = memberOf(d, from);
+  const packet = await engine.handoff(c, d, from, to, task, context, meter(d, undefined, () => {}, memberHarness(d, fp)));
+  const h: Handoff = { id: id(), deptId: d.id, to: to.name, from, createdAt: new Date().toISOString(), status: "open", packet, source, actionId };
+  c.handoffs = [...(c.handoffs ?? []), h].slice(-200);
+  audit({ actor: d.name, kind: "people", text: `${from} handed "${packet.title}" to ${to.name} (human, ${toolLabel(to.human)}).`, deptId: d.id, actionId });
+  notify({ kind: "report", title: `📤 ${from} handed work to ${to.name}`, body: `"${packet.title}" · formatted for ${toolLabel(to.human)}`, deptId: d.id });
+  save();
+  changed();
+  return h;
+}
+
+/** After a delivery: if the work touches a human's responsibilities, the AI teammate hands them the next step. */
+async function autoHandoff(c: Company, d: Department, a: Action, assignee: string): Promise<Handoff | undefined> {
+  // Who the next step goes to: the assignee's human companion, else the human whose responsibilities it touches, else a human head signs it off.
+  const member = memberOf(d, assignee);
+  const buddy = member ? companionOf(d, member) : undefined;
+  const to = buddy?.kind === "human" ? buddy : matchHuman(d, `${a.title} ${a.brief}`) ?? (headIsHuman(d) ? headAsPerson(d) : undefined);
+  if (!to || budgetBlock(c, d)) return undefined;
+  if ((c.handoffs ?? []).some((h) => h.actionId === a.id)) return undefined;
+  const why = to === buddy ? `Your part in "${a.title}" (you are ${assignee.split(" ")[0]}'s companion)` : isHead(d, to.name) ? `Review and sign off "${a.title}"` : `Your part in "${a.title}"`;
+  return makeHandoff(
+    c, d, assignee, to,
+    why,
+    `The brief was: ${a.brief}\n\n${a.deliverableType} delivered by ${assignee}:\n${(a.deliverable ?? "").slice(0, 4000)}`,
+    "auto", a.id,
+  );
+}
+
+/** Pair two people (mutual). "" unpairs. The head can be several people's companion. */
+function setCompanion(d: Department, p: Person, name: string): string {
+  if (!name) {
+    unpair(d, p.name);
+    return "";
+  }
+  const other = personIn(d, name);
+  if (!other || other.name === p.name) return "Pick a teammate or the head as companion.";
+  if (other.status === "vacant") return `${other.name}'s seat is vacant.`;
+  unpair(d, p.name);
+  p.companion = other.name;
+  const mate = d.team.find((t) => t.name === other.name);
+  if (mate) {
+    if (mate.companion) unpair(d, mate.name);
+    mate.companion = p.name;
+  }
+  return "";
+}
+
+function unpair(d: Department, name: string) {
+  const me = d.team.find((t) => t.name === name);
+  if (me) me.companion = undefined;
+  for (const t of d.team) if (t.companion === name) t.companion = undefined;
+}
+
+/** An escalation whose manager is a human becomes a handoff to them (the AI keeps working; the human decides). */
+async function escalateToHuman(c: Company, d: Department, p: Person, what: string, context: string) {
+  const mgr = personIn(d, managerOf(d, p));
+  if (!mgr || mgr.kind !== "human") return;
+  try {
+    await makeHandoff(c, d, p.name, mgr, `Decide: ${what}`.slice(0, 300), context, "auto");
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/** Edit the department head: AI or human, title, email, avatar, personality (AI) or profile (human). */
+app.patch("/api/departments/:id/head", (req, res) => {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === req.params.id);
+  if (!d) return res.status(404).json({ error: "Department not found" });
+  const b = req.body ?? {};
+  const email = cleanEmail(b.email);
+  if (email === null) return res.status(400).json({ error: "That email address doesn't look right." });
+  const avatar = cleanAvatar(b.avatar);
+  if (avatar === null) return res.status(400).json({ error: "The avatar must be a PNG/JPEG/WebP image under ~90 KB, or an emoji." });
+  const was = d.head.kind ?? "ai";
+  if (b.kind === "human" || b.kind === "ai") d.head.kind = b.kind === "human" ? "human" : undefined;
+  if (typeof b.title === "string" && b.title.trim()) d.head.title = b.title.trim().slice(0, 60);
+  if (typeof b.personality === "string" && b.personality.trim()) d.head.personality = b.personality.trim().slice(0, 1500);
+  if (email !== undefined) d.head.email = email || undefined;
+  if (avatar !== undefined) d.head.avatar = avatar || undefined;
+  const human = cleanHuman(b.human, d.head.human);
+  if (human) d.head.human = human;
+  const now = d.head.kind ?? "ai";
+  if (was === "human" && now === "ai") {
+    const waiting = c.actions.filter((a) => a.approvals?.some((x) => x.deptId === d.id && x.status === "pending"));
+    void (async () => {
+      for (const a of waiting) await aiApprove(a, d.id).catch((e) => console.error("AI approval failed", e));
+    })();
+  }
+  if (was !== now) for (const a of c.actions) for (const x of a.approvals ?? []) if (x.deptId === d.id && x.status === "pending") x.head = d.head.name;
+  audit({ actor: "CEO", kind: "people", text: was !== now ? `${d.head.name} (${d.name} head) is now ${now === "human" ? "a human: the AI desk speaks for them and sends them sign-offs and escalations" : "an AI agent"}.` : `Updated ${d.head.name}'s profile (${d.name} head).`, deptId: d.id });
+  save();
+  changed();
+  res.json(d);
+});
+
+app.post("/api/handoffs", async (req, res) => {
+  const c = getCompany();
+  const d = c.departments.find((x) => x.id === req.body?.deptId);
+  const to = d ? personIn(d, req.body?.to) : undefined;
+  if (!d || !to) return res.status(404).json({ error: "Person not found" });
+  if (!isHuman(to) || isVacant(to)) return res.status(400).json({ error: "Handoffs go to human colleagues." });
+  const task = String(req.body?.task ?? "").trim().slice(0, 2000);
+  if (!task) return res.status(400).json({ error: "Say what needs handing over." });
+  const from = assignable(d).find((t) => t.name === req.body?.from)?.name ?? d.head.name;
+  const blocked = budgetBlock(c, d);
+  if (blocked) return res.status(400).json({ error: `${from} can't prepare it: ${blocked}.` });
+  try {
+    const recent = d.memory.length ? `Recent work in ${d.name}:\n` + d.memory.slice(-4).map((m) => `- ${m.question.replace(/^\[(Delivered|Human)\]\s*/, "")}: ${m.answer}`).join("\n") : "";
+    res.json(await makeHandoff(c, d, from, to, task, String(req.body?.context ?? "").slice(0, 4000) || recent, "manual"));
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+/** The human closes a handoff (optionally saying what came back); the team remembers the result. */
+app.post("/api/handoffs/:id/status", (req, res) => {
+  const c = getCompany();
+  const h = (c.handoffs ?? []).find((x) => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: "Handoff not found" });
+  const d = c.departments.find((x) => x.id === h.deptId);
+  if (req.body?.status === "done") {
+    h.status = "done";
+    h.doneAt = new Date().toISOString();
+    h.result = String(req.body?.result ?? "").trim().slice(0, 2000) || undefined;
+    if (d) {
+      d.memory.push({ question: `[Human] ${h.to}: ${h.packet.title}`, answer: h.result ? `Result: ${h.result}`.slice(0, 600) : "Done.", at: h.doneAt });
+      d.memory = d.memory.slice(-12);
+    }
+    audit({ actor: h.to, kind: "people", text: `${h.to} finished "${h.packet.title}"${h.result ? `: ${h.result.slice(0, 120)}` : "."}`, deptId: h.deptId });
+  } else if (req.body?.status === "open") {
+    h.status = "open";
+    h.doneAt = undefined;
+  } else if (req.body?.status === "delete") {
+    c.handoffs = (c.handoffs ?? []).filter((x) => x !== h);
+  }
+  save();
+  changed();
+  res.json(h);
+});
+
+app.post("/api/threads", async (req, res) => {
+  const c = getCompany();
+  const b = req.body ?? {};
+  const d = c.departments.find((x) => x.id === b.deptId);
+  const p = d?.team.find((x) => x.name === b.agent);
+  if (!d || !p) return res.status(404).json({ error: "Agent not found" });
+  if (isVacant(p) || isHuman(p)) return res.status(400).json({ error: "Pick an AI agent." });
+  const name = String(b.contact?.name ?? "").trim().slice(0, 60);
+  const email = cleanEmail(b.contact?.email);
+  const text = String(b.text ?? "").trim().slice(0, 4000);
+  if (!name || !text) return res.status(400).json({ error: "The contact's name and message are required." });
+  if (email === null) return res.status(400).json({ error: "That contact email doesn't look right." });
+  const blocked = budgetBlock(c, d);
+  if (blocked) return res.status(400).json({ error: `${p.name} can't reply: ${blocked}.` });
+  const now = new Date().toISOString();
+  const t: Thread = {
+    id: crypto.randomUUID().slice(0, 8),
+    deptId: d.id,
+    agent: p.name,
+    contact: { name, email: email || `${name.toLowerCase().replace(/[^a-z]+/g, ".")}@example.com`, org: String(b.contact?.org ?? "").trim().slice(0, 60) || undefined },
+    channel: b.channel === "chat" ? "chat" : "email",
+    subject: String(b.subject ?? "").trim().slice(0, 120) || text.split(/[.?!\n]/)[0].slice(0, 80),
+    status: "open",
+    messages: [{ from: "contact", text, at: now }],
+    createdAt: now,
+    slaMins: workplaceOf(c, p).slaMins,
+  };
+  c.threads = [t, ...(c.threads ?? [])].slice(0, 200);
+  try {
+    await agentTurn(c, d, p, t);
+    save();
+    changed();
+    res.json(t);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/** The contact writes again in the same thread. */
+app.post("/api/threads/:id/inbound", async (req, res) => {
+  const { c, t, d, p } = findThread(req.params.id);
+  if (!t || !d || !p) return res.status(404).json({ error: "Conversation not found" });
+  const text = String(req.body?.text ?? "").trim().slice(0, 4000);
+  if (!text) return res.status(400).json({ error: "Type the contact's message." });
+  const blocked = budgetBlock(c, d);
+  if (blocked) return res.status(400).json({ error: `${p.name} can't reply: ${blocked}.` });
+  for (const m of t.messages) if (m.status === "draft") (m.status = "discarded"); // superseded
+  t.messages.push({ from: "contact", text, at: new Date().toISOString() });
+  if (t.status === "resolved") t.status = "open";
+  try {
+    await agentTurn(c, d, p, t);
+    save();
+    changed();
+    res.json(t);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/** Supervisor approves the latest draft (optionally edited). Edits become corrections the agent learns from. */
+app.post("/api/threads/:id/send", (req, res) => {
+  const { c, t, d, p } = findThread(req.params.id);
+  if (!t || !d || !p) return res.status(404).json({ error: "Conversation not found" });
+  const m = [...t.messages].reverse().find((x) => x.from === "agent" && (x.status === "draft" || x.status === "held"));
+  if (!m) return res.status(400).json({ error: "Nothing waiting to send." });
+  const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 6000) : m.text;
+  if (!text) return res.status(400).json({ error: "The reply is empty." });
+  // Hard guardrail: an AI agent never tells a contact it's a person, whoever wrote the text.
+  if (scoreReply(c, p, t, text, !!m.escalated).checks.some((x) => x.name === "Honest when asked if human" && !x.pass)) {
+    return res.status(400).json({ error: `${t.contact.name.split(" ")[0]} asked if they're talking to a person. ${p.name.split(" ")[0]}'s reply must say it's an AI assistant.` });
+  }
+  if (m.status === "draft") {
+    m.reviewed = true;
+    if (text !== m.text.trim()) {
+      m.edited = true;
+      p.corrections = [...(p.corrections ?? []), { at: new Date().toISOString(), before: m.text, after: text }].slice(-20);
+      m.text = text;
+      m.qa = scoreReply(c, p, t, text, !!m.escalated);
+    }
+  }
+  markSent(t, m);
+  m.why = undefined;
+  audit({ actor: "CEO", kind: "people", text: `Sent ${p.name}'s reply to ${t.contact.name} ("${t.subject}")${m.edited ? " after editing it" : ""}.`, deptId: d.id });
+  save();
+  changed();
+  res.json(t);
+});
+
+app.post("/api/threads/:id/discard", (req, res) => {
+  const { t, d, p } = findThread(req.params.id);
+  if (!t || !d || !p) return res.status(404).json({ error: "Conversation not found" });
+  const m = [...t.messages].reverse().find((x) => x.from === "agent" && (x.status === "draft" || x.status === "held"));
+  if (!m) return res.status(400).json({ error: "Nothing waiting." });
+  m.status = "discarded";
+  m.reviewed = true;
+  audit({ actor: "CEO", kind: "people", text: `Discarded ${p.name}'s draft to ${t.contact.name} ("${t.subject}").`, deptId: d.id });
+  save();
+  changed();
+  res.json(t);
+});
+
+app.post("/api/threads/:id/status", (req, res) => {
+  const { t } = findThread(req.params.id);
+  if (!t) return res.status(404).json({ error: "Conversation not found" });
+  const s = req.body?.status;
+  if (s !== "resolved" && s !== "open") return res.status(400).json({ error: "status must be resolved or open" });
+  t.status = s;
+  save();
+  changed();
+  res.json(t);
 });
 
 // ---------------- policy, inbox, audit ----------------

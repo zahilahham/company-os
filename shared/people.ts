@@ -142,3 +142,37 @@ export function cleanAvatar(v: unknown): string | undefined | null {
 export function agentLine(p: Person): string {
   return `${p.name} (${p.role}${p.focus ? `; specialist in: ${p.focus.slice(0, 160)}` : ""})`;
 }
+
+/** The head is a human: an AI desk speaks for them, and decisions go to them as handoffs. */
+export function headIsHuman(d: Department): boolean {
+  return d.head.kind === "human";
+}
+
+/** The head as a person (for cards, handoffs and wiring). */
+export function headAsPerson(d: Department): Person {
+  const h = d.head;
+  return { name: h.name, role: h.title, kind: h.kind === "human" ? "human" : "ai", status: "active", reportsTo: "CEO", email: h.email, avatar: h.avatar, human: h.human, focus: h.kind === "human" ? undefined : h.personality };
+}
+
+/** A team member or the head, by name. */
+export function personIn(d: Department, name: string | undefined): Person | undefined {
+  if (!name) return undefined;
+  if (name === d.head.name) return headAsPerson(d);
+  return d.team.find((t) => t.name === name);
+}
+
+/** Is this name the head? */
+export function isHead(d: Department, name: string | undefined): boolean {
+  return !!name && name === d.head.name;
+}
+
+/** Their companion, when the companion is still around. */
+export function companionOf(d: Department, p: Person): Person | undefined {
+  const c = personIn(d, p.companion);
+  return c && c.status !== "vacant" && c.name !== p.name ? c : undefined;
+}
+
+/** Everyone who pairs with this person (companions are mutual, but the head can pair with several). */
+export function pairedWith(d: Department, name: string): Person[] {
+  return d.team.filter((t) => t.companion === name && t.status !== "vacant");
+}
